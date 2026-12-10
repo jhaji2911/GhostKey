@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GhostKey chat guard: test harness</title>
+<style>
+  body { margin: 0; font: 15px/1.6 ui-sans-serif, system-ui, sans-serif; background: #f6f7f9; color: #12151b; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 140px; }
+  h1 { font-size: 16px; color: #5b6272; font-weight: 600; }
+  .msg { background: #fff; border: 1px solid #dde1e8; border-radius: 12px; padding: 12px 14px; margin: 12px 0; }
+  .msg.user { background: #eef3ff; margin-left: 80px; }
+  .who { font-size: 12px; color: #5b6272; font-weight: 600; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid #dde1e8; padding: 12px 16px; }
+  .bar .inner { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; }
+  #prompt-textarea { flex: 1; min-height: 44px; border: 1px solid #cfd5df; border-radius: 10px; padding: 10px 12px; outline: none; }
+  button { border: 0; background: #12151b; color: #fff; border-radius: 10px; padding: 0 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Fake chat for testing the GhostKey content script (not a real AI)</h1>
+  <div id="thread"></div>
+</main>
+<div class="bar"><div class="inner">
+  <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Message"></div>
+  <button type="button" data-testid="send-button" id="send">Send</button>
+</div></div>
+
+<script type="module">
+  import { loadEngine } from "../engine.js";
+  import { createCore } from "../core.js";
+
+  // In-memory stand-ins for chrome.storage and chrome.runtime messaging.
+  const areas = { session: new Map(), local: new Map() };
+  const store = { async get(a, k) { return areas[a].get(k); }, async set(a, k, v) { areas[a].set(k, v); } };
+  const engine = await loadEngine(await (await fetch("../engine.wasm")).arrayBuffer());
+  const core = createCore(engine, store);
+  const site = "chatgpt.com"; // the harness pretends to be ChatGPT
+  window.chrome = {
+    runtime: {
+      lastError: null,
+      getURL: p => "../" + p,
+      sendMessage(msg, cb) {
+        const run = { mask: () => core.mask(site, msg.text), resolve: () => core.resolve(site, msg.placeholders), enabled: () => core.enabled(site) }[msg.op];
+        Promise.resolve(run ? run() : null).then(cb);
+      },
+    },
+    storage: { onChanged: { addListener() {} } },
+  };
+
+  // A pretend chat: the "model" echoes back what it received, like a real reply would quote it.
+  const thread = document.getElementById("thread");
+  const composer = document.getElementById("prompt-textarea");
+  function add(who, text) {
+    const d = document.createElement("div");
+    d.className = "msg " + who;
+    d.innerHTML = `<div class="who">${who === "user" ? "You (as sent)" : "Assistant"}</div><p></p>`;
+    d.querySelector("p").textContent = text;
+    thread.append(d);
+    return d;
+  }
+  function sendIt() {
+    const text = composer.innerText.trim();
+    if (!text) return;
+    window.lastSent = text; // what the "AI provider" received
+    add("user", text);
+    composer.textContent = "";
+    setTimeout(() => add("assistant", "Got it. I'll draft the refund for " + (text.match(/\[EMAIL_\d+\]/)?.[0] || "the customer") + " and confirm the PAN " + (text.match(/\[PAN_\d+\]/)?.[0] || "") + " on file."), 300);
+  }
+  document.getElementById("send").addEventListener("click", sendIt);
+  composer.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendIt(); } });
+  window.harness = { add, composer, areas };
+
+  const s = document.createElement("script");
+  s.src = "../content.js";
+  document.body.append(s);
+
+  // ?demo runs a scripted paste-and-send, for screenshots.
+  if (new URLSearchParams(location.search).has("demo")) {
+    s.onload = () => setTimeout(() => {
+      composer.focus();
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "Customer Priya Sharma (priya.sharma@example.com, +91 98765 43210) wants a refund to priya.s@okaxis. PAN ABCPE1234F, card 4111 1111 1111 1111.");
+      composer.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      setTimeout(() => {
+        window.sentForDemo = composer.innerText;
+        add("user", composer.innerText);
+        composer.textContent = "";
+        setTimeout(() => add("assistant", "Drafted: \"Hi, we've issued your refund to [UPI_1]. A confirmation will go to [EMAIL_1], and we'll call [PHONE_1] if anything is missing. PAN [PAN_1] is on file.\""), 150);
+        setTimeout(() => {
+          const note = document.createElement("div");
+          note.className = "msg";
+          note.dataset.ghostkeyRaw = ""; // show exactly what was sent, without restoring it
+          note.style.cssText = "background:#12151b;color:#e9ecf2;font:13px ui-monospace,Menlo,monospace";
+          note.textContent = "What the AI provider received: " + window.sentForDemo;
+          thread.append(note);
+        }, 300);
+      }, 500);
+    }, 600);
+  }
+</script>
+</body>
+</html>

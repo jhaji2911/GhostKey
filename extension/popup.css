@@ -1,0 +1,24 @@
+:root { --bg: #0b0c0f; --panel: #14171d; --line: #262b36; --ink: #e9ecf2; --muted: #9298a6; --ghost: #7cf5c8; color-scheme: dark; }
+@media (prefers-color-scheme: light) { :root { --bg: #fff; --panel: #f4f6f9; --line: #dde1e8; --ink: #12151b; --muted: #5b6272; --ghost: #0b8a63; color-scheme: light; } }
+* { box-sizing: border-box; }
+body { margin: 0; width: 340px; background: var(--bg); color: var(--ink); font: 13.5px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+header strong { font-size: 15px; }
+.site { margin-left: auto; font-size: 12px; color: var(--muted); }
+section { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+p { margin: 0; }
+.switch { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
+.switch input { accent-color: var(--ghost); width: 16px; height: 16px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tiles div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; }
+.tiles b { font-size: 24px; color: var(--ghost); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.tiles span { font-size: 12px; color: var(--muted); }
+h2 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow: auto; }
+li { display: flex; justify-content: space-between; gap: 8px; }
+li code { font: 12px ui-monospace, Menlo, monospace; }
+.muted, .fine { color: var(--muted); }
+.fine { font-size: 12px; }
+code { font: 12px ui-monospace, Menlo, monospace; }
+button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; cursor: pointer; }
+button:hover { border-color: var(--ghost); }

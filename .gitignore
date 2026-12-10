@@ -5,3 +5,5 @@ mappings:
 
 # site
 site/.wrangler
+detect/target/
+dist/
