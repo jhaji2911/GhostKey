@@ -4,7 +4,10 @@ Your AI agent knows your API keys. It logs them, echoes them, and can be tricked
 
 *Agents send the ghost. Servers get the key.*
 
-The agent is given a placeholder like `GHOST::openai-prod`. GhostKey, a local proxy, swaps in the real key on the way out, but only for the hosts that key belongs to. Everywhere else, the placeholder is worthless.
+GhostKey keeps secrets and personal data out of AI, locally:
+
+- **For agents: a credential firewall.** The agent is given a placeholder like `GHOST::openai-prod`. A local proxy swaps in the real key on the way out, but only for the hosts that key belongs to. Everywhere else, the placeholder is worthless.
+- **For AI chats: a browser extension.** Paste a customer's email, PAN or card into ChatGPT, Claude or Gemini and the chat receives `[EMAIL_1]`, `[PAN_1]`, `[CARD_1]`. The reply shows the real values again, on your screen only. See [`extension/`](extension).
 
 Site: **https://ghostkey.pune411.workers.dev**
 
@@ -64,6 +67,14 @@ ghostkey policy                     # shows where every token may be redeemed
 4. **Responses are scrubbed.** If a server echoes the real key back (some APIs do, in error messages), GhostKey replaces it with the ghost token before the agent reads it. This works on streamed responses too, without buffering them.
 5. **Keys live in the OS keychain.** The macOS Keychain or the Linux Secret Service holds the real values; `secrets.yaml` keeps only ghost names and policies. Secrets go to the OS tools on stdin, never as command-line arguments.
 6. **Hash-chained audit log.** Every injection, block and scrub is written to NDJSON. Each line carries a SHA-256 of itself and of the line before, so `ghostkey audit verify` detects edited, deleted or reordered lines. Real values never appear in the log.
+
+---
+
+## Chat guard (browser extension)
+
+A Chromium extension for ChatGPT, Claude and Gemini. A Rust detection engine compiled to WebAssembly ([`detect/`](detect)) finds personal data and keys using checksums, not just shapes (Verhoeff for Aadhaar, Luhn for cards, GSTIN check characters, IBAN mod-97). Matches are swapped for placeholders before the chat sees them, and restored in replies inside closed shadow roots that the chat site's scripts can't read.
+
+Install it from the release zip with **Load unpacked**; details, detectors and limits are in [`extension/README.md`](extension/README.md).
 
 ---
 
@@ -260,6 +271,12 @@ ghostkey version
 ---
 
 ## Changelog
+
+### Unreleased
+
+- **Chat guard extension** for ChatGPT, Claude and Gemini: reversible placeholders for Aadhaar, PAN, GSTIN, IFSC, UPI, cards, IBAN, SSN, email, phone and API keys; restored values hidden from page scripts.
+- **`detect/`**: the Rust detection engine, built as WebAssembly for the extension.
+- Release zips now include `ghostkey-chat-extension.zip`.
 
 ### v0.2.0: host binding and streaming scrubbing
 
