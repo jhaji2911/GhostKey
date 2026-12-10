@@ -13,6 +13,7 @@ if (!site || !(site in SITES)) {
   $("site").textContent = SITES[site];
   $("main").hidden = false;
   $("enabled").checked = await ask({ op: "enabled", site });
+  watchModel();
   $("enabled").addEventListener("change", e => ask({ op: "setEnabled", site, on: e.target.checked }));
   $("forget").addEventListener("click", async () => {
     await ask({ op: "forget", site });
@@ -35,4 +36,33 @@ if (!site || !(site in SITES)) {
       ul.append(li);
     }
   }
+}
+
+// The optional name and address model: opt-in, downloaded once, runs on this device.
+async function watchModel() {
+  const box = $("model"), status = $("model-status");
+  box.addEventListener("change", async e => {
+    await ask({ op: "setModel", on: e.target.checked });
+    show();
+  });
+  async function show() {
+    const m = await ask({ op: "modelStatus" });
+    box.checked = !!m.on;
+    status.textContent = "";
+    if (!m.on) {
+      status.textContent = "Uses a small AI model that runs on this device. One-time 70 MB download.";
+    } else if (m.state === "ready") {
+      status.textContent = "On. Names and addresses are found on this device; nothing is sent anywhere.";
+    } else if (m.state === "error") {
+      status.textContent = "Couldn't load the model: " + m.error + ". Turn it off and on to retry.";
+    } else {
+      const pct = m.total ? Math.round(m.loaded / m.total * 100) : 0;
+      status.append(m.total ? `Downloading the model… ${pct}%` : "Starting the model…");
+      const bar = document.createElement("div"); bar.className = "bar";
+      const fill = document.createElement("i"); fill.style.width = pct + "%";
+      bar.append(fill); status.append(bar);
+      setTimeout(show, 500);
+    }
+  }
+  show();
 }

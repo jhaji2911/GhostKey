@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>GhostKey model test</title>
+<pre id="out">loading…</pre>
+<script type="module">
+  // Loads ner-worker.js exactly as the offscreen document does, and runs detection.
+  const out = document.getElementById("out");
+  const w = new Worker("../ner-worker.js", { type: "module" });
+  const pending = new Map(); let id = 0; const events = [];
+  w.onmessage = e => { const m = e.data; if (m.id) { pending.get(m.id)(m); pending.delete(m.id); } else events.push(m.type); };
+  w.onerror = e => { out.textContent = "worker error: " + e.message; window.result = { error: e.message }; };
+  const call = (op, text) => new Promise(r => { pending.set(++id, r); w.postMessage({ id, op, text }); });
+  const t0 = performance.now();
+  const loaded = await call("load");
+  const loadMs = Math.round(performance.now() - t0);
+  const samples = [
+    "Customer Priya Sharma wants a refund. She lives at 42, 3rd Cross, Indiranagar, Bengaluru 560038.",
+    "Summarise this RFC: the cache layer uses Redis and the API runs on Kubernetes.",
+  ];
+  const runs = [];
+  for (const s of samples) { const t = performance.now(); const r = await call("detect", s); runs.push({ ms: Math.round(performance.now() - t), found: r.found, error: r.error }); }
+  window.result = { loaded, loadMs, events: [...new Set(events)], runs };
+  out.textContent = JSON.stringify(window.result, null, 1);
+</script>

@@ -47,3 +47,14 @@ test("text with nothing sensitive passes through untouched", async () => {
   assert.equal(r.text, "Summarise this RFC for me, ticket #4821 due 2026-12-10");
   assert.equal(r.masked.length, 0);
 });
+
+test("model findings become stable NAME and ADDRESS placeholders", async () => {
+  const core = createCore(engine, memoryStore());
+  const extra = [{ kind: "NAME", value: "Priya Sharma" }, { kind: "ADDRESS", value: "42, 3rd Cross, Bengaluru 560038" }];
+  const r = await core.mask("claude.ai", "Priya Sharma, 42, 3rd Cross, Bengaluru 560038, PAN ABCPE1234F", extra);
+  assert.equal(r.text, "[NAME_1], [ADDRESS_1], PAN [PAN_1]");
+  assert.deepEqual(await core.resolve("claude.ai", ["[NAME_1]"]), { "[NAME_1]": "Priya Sharma" });
+  assert.equal(core.check("hello there", []), false);
+  assert.equal(core.check("hello there", [{ kind: "NAME", value: "x" }]), true);
+  assert.equal(await core.modelOn(), false, "off until the user turns it on");
+});

@@ -25,7 +25,7 @@ export async function loadEngine(wasmBytes) {
 
   return {
     scan: text => call({ op: "scan", text }).findings,
-    mask: (text, vault) => call({ op: "mask", text, vault: vault || {} }),
+    mask: (text, vault, extra) => call({ op: "mask", text, vault: vault || {}, extra: extra || [] }),
     unmask: (text, vault) => call({ op: "unmask", text, vault: vault || {} }).text,
     resolve: (placeholders, vault) => call({ op: "resolve", placeholders, vault: vault || {} }).values,
     placeholders: text => call({ op: "placeholders", text }).placeholders,

@@ -1,6 +1,7 @@
 :root { --bg: #0b0c0f; --panel: #14171d; --line: #262b36; --ink: #e9ecf2; --muted: #9298a6; --ghost: #7cf5c8; color-scheme: dark; }
 @media (prefers-color-scheme: light) { :root { --bg: #fff; --panel: #f4f6f9; --line: #dde1e8; --ink: #12151b; --muted: #5b6272; --ghost: #0b8a63; color-scheme: light; } }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; width: 340px; background: var(--bg); color: var(--ink); font: 13.5px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 header strong { font-size: 15px; }
@@ -9,6 +10,9 @@ section { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 p { margin: 0; }
 .switch { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
 .switch input { accent-color: var(--ghost); width: 16px; height: 16px; }
+.model { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.bar { height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--ghost); width: 0; transition: width .3s; }
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .tiles div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; }
 .tiles b { font-size: 24px; color: var(--ghost); line-height: 1.1; font-variant-numeric: tabular-nums; }

@@ -2,10 +2,10 @@
   "manifest_version": 3,
   "name": "GhostKey for AI chats",
   "short_name": "GhostKey",
-  "version": "0.1.0",
-  "description": "Masks personal data and API keys before ChatGPT, Claude or Gemini see them, and restores the real values in replies, on your screen only.",
+  "version": "0.2.0",
+  "description": "Masks personal data and API keys before ChatGPT, Claude or Gemini see them, and shows you the real values in replies on your device.",
   "minimum_chrome_version": "120",
-  "permissions": ["storage"],
+  "permissions": ["storage", "offscreen"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [
     {
