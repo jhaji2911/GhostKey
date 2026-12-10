@@ -30,6 +30,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -75,6 +76,24 @@ func loadCA(certFile, keyFile string) (*CAManager, error) {
 }
 
 func generateAndSaveCA() (*CAManager, error) {
+	return generateAndSaveCAFor(nil)
+}
+
+// RegenerateCA replaces ~/.ghostkey/ca.{crt,key} with a new CA. If permitted is not
+// empty, the CA carries critical X.509 name constraints: browsers and TLS libraries
+// will reject any certificate it signs for a host outside that list, so a stolen CA
+// key can't be used to impersonate your bank. The new CA must be trusted again.
+func RegenerateCA(permitted []string) (*CAManager, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("tls: home dir: %w", err)
+	}
+	_ = os.Remove(filepath.Join(home, ".ghostkey", "ca.crt"))
+	_ = os.Remove(filepath.Join(home, ".ghostkey", "ca.key"))
+	return generateAndSaveCAFor(permitted)
+}
+
+func generateAndSaveCAFor(permitted []string) (*CAManager, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("tls: home dir: %w", err)
@@ -94,7 +113,7 @@ func generateAndSaveCA() (*CAManager, error) {
 		}
 	}
 
-	caCert, caKey, err := GenerateSelfSignedCA()
+	caCert, caKey, err := GenerateCA(permitted)
 	if err != nil {
 		return nil, fmt.Errorf("tls: generate CA: %w", err)
 	}
@@ -123,6 +142,13 @@ func generateAndSaveCA() (*CAManager, error) {
 // GenerateSelfSignedCA creates a new RSA-2048 self-signed CA certificate valid 10 years.
 // RSA-2048 is used for the CA for broad compatibility; leaf certs use ECDSA P-256.
 func GenerateSelfSignedCA() (*x509.Certificate, crypto.PrivateKey, error) {
+	return GenerateCA(nil)
+}
+
+// GenerateCA creates a CA like GenerateSelfSignedCA. With a non-empty permitted list
+// it adds critical name constraints limiting it to those DNS names (and their
+// subdomains) and forbidding IP addresses entirely.
+func GenerateCA(permitted []string) (*x509.Certificate, crypto.PrivateKey, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tls: generate RSA-2048 key: %w", err)
@@ -144,7 +170,18 @@ func GenerateSelfSignedCA() (*x509.Certificate, crypto.PrivateKey, error) {
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
-		MaxPathLen:            1,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+	}
+	if len(permitted) > 0 {
+		for _, h := range permitted {
+			tmpl.PermittedDNSDomains = append(tmpl.PermittedDNSDomains, strings.TrimPrefix(h, "*"))
+		}
+		tmpl.PermittedDNSDomainsCritical = true
+		_, v4, _ := net.ParseCIDR("0.0.0.0/0")
+		_, v6, _ := net.ParseCIDR("::/0")
+		tmpl.ExcludedIPRanges = []*net.IPNet{v4, v6}
+		tmpl.Subject.CommonName = "GhostKey CA (constrained)"
 	}
 
 	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -162,6 +199,9 @@ func GenerateSelfSignedCA() (*x509.Certificate, crypto.PrivateKey, error) {
 // Certificates are cached by hostname; the cache entry is invalidated when the cert
 // nears expiry (within 1 minute).
 func (m *CAManager) CertForHost(host string) (*tls.Certificate, error) {
+	if !m.permits(host) {
+		return nil, fmt.Errorf("tls: the GhostKey CA is constrained and can't sign for %q; run 'ghostkey ca regen --constrain' after changing policies", host)
+	}
 	if cached, ok := m.cache.Load(host); ok {
 		cert := cached.(*tls.Certificate)
 		if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
@@ -226,6 +266,34 @@ func (m *CAManager) generateLeaf(host string) (*tls.Certificate, error) {
 		return nil, fmt.Errorf("tls: assemble leaf cert: %w", err)
 	}
 	return &tlsCert, nil
+}
+
+// Constrained reports whether the CA carries name constraints, and for which names.
+func (m *CAManager) Constrained() (bool, []string) {
+	return len(m.caCert.PermittedDNSDomains) > 0, m.caCert.PermittedDNSDomains
+}
+
+// permits applies the CA's own name constraints, so GhostKey never hands an agent a
+// leaf that its TLS stack will reject.
+func (m *CAManager) permits(host string) bool {
+	if len(m.caCert.PermittedDNSDomains) == 0 {
+		return true
+	}
+	if net.ParseIP(host) != nil {
+		return false
+	}
+	host = strings.ToLower(host)
+	for _, d := range m.caCert.PermittedDNSDomains {
+		d = strings.ToLower(d)
+		if strings.HasPrefix(d, ".") {
+			if strings.HasSuffix(host, d) {
+				return true
+			}
+		} else if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
 }
 
 // CACertPEM returns the CA certificate encoded as PEM (for trust store installation).

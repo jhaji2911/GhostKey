@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"regexp"
 	"sync"
+
+	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
 // ghostTokenRE validates the GHOST:: token format.
@@ -38,6 +40,52 @@ type Vault interface {
 
 	// ListGhosts returns all registered ghost tokens. Real tokens are NEVER returned.
 	ListGhosts() []string
+
+	// Policies returns the explicit host bindings, keyed by ghost token.
+	// Tokens without an entry fall back to provider presets (see package policy).
+	Policies() map[string]policy.Policy
+
+	// SetPolicy adds or replaces the explicit binding for a ghost token.
+	SetPolicy(ghostToken string, p policy.Policy)
+}
+
+// policyStore is the shared policy map embedded by every backend. Policies set at
+// startup (from ghostkey.yaml) and policies loaded from the secrets file are kept
+// apart, so a hot reload of the file never drops the startup ones.
+type policyStore struct {
+	pmu    sync.RWMutex
+	set    map[string]policy.Policy // from SetPolicy
+	loaded map[string]policy.Policy // from the secrets file; wins on conflict
+}
+
+// Policies returns a copy of the explicit policies.
+func (s *policyStore) Policies() map[string]policy.Policy {
+	s.pmu.RLock()
+	defer s.pmu.RUnlock()
+	out := make(map[string]policy.Policy, len(s.set)+len(s.loaded))
+	for k, v := range s.set {
+		out[k] = v
+	}
+	for k, v := range s.loaded {
+		out[k] = v
+	}
+	return out
+}
+
+// SetPolicy adds or replaces the explicit policy for ghostToken.
+func (s *policyStore) SetPolicy(ghostToken string, p policy.Policy) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	if s.set == nil {
+		s.set = make(map[string]policy.Policy)
+	}
+	s.set[ghostToken] = p
+}
+
+func (s *policyStore) replacePolicies(m map[string]policy.Policy) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	s.loaded = m
 }
 
 // ValidateGhostToken returns an error if token does not match the GHOST:: format.
@@ -50,6 +98,7 @@ func ValidateGhostToken(token string) error {
 
 // MemoryVault is a thread-safe in-memory implementation of Vault.
 type MemoryVault struct {
+	policyStore
 	mu       sync.RWMutex
 	mappings map[string]string // ghost → real
 }

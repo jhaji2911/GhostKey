@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/jhaji2911/ghostkey/internal/keystore"
+	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
 func TestMemoryVaultRoundTrip(t *testing.T) {
@@ -139,5 +142,53 @@ func TestValidateGhostToken(t *testing.T) {
 		if err := ValidateGhostToken(tok); err == nil {
 			t.Errorf("%q should be invalid", tok)
 		}
+	}
+}
+
+func TestFileVaultLoadsPolicies(t *testing.T) {
+	path := t.TempDir() + "/secrets.yaml"
+	data := "mappings:\n  GHOST::billing: real-billing-key\npolicies:\n  GHOST::billing:\n    hosts: [api.billing.example.com]\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fv, err := NewFileVault(path, false, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fv.SetPolicy("GHOST::other", policy.Policy{Hosts: []string{"x.example.com"}})
+	p := fv.Policies()
+	if len(p["GHOST::billing"].Hosts) != 1 || len(p["GHOST::other"].Hosts) != 1 {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+func TestFileVaultRejectsBadPolicy(t *testing.T) {
+	path := t.TempDir() + "/secrets.yaml"
+	data := "mappings:\n  GHOST::billing: k\npolicies:\n  GHOST::billing:\n    hosts: [\"https://api.example.com\"]\n"
+	_ = os.WriteFile(path, []byte(data), 0600)
+	if _, err := NewFileVault(path, false, zap.NewNop()); err == nil {
+		t.Fatal("a URL in hosts should be rejected")
+	}
+}
+
+func TestFileVaultResolvesKeychainRefs(t *testing.T) {
+	path := t.TempDir() + "/secrets.yaml"
+	data := "mappings:\n  GHOST::openai: \"keychain:\"\n  GHOST::legacy: plain-text-value\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := keystore.Memory{"GHOST::openai": "sk-proj-from-keychain"}
+	fv, err := NewFileVaultWithStore(path, false, zap.NewNop(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real, _ := fv.Resolve("GHOST::openai"); real != "sk-proj-from-keychain" {
+		t.Fatalf("got %q", real)
+	}
+	if in, plain := fv.StoredSecurely(); in != 1 || plain != 1 {
+		t.Fatalf("got %d in store, %d plain", in, plain)
+	}
+	if _, err := NewFileVault(path, false, zap.NewNop()); err == nil {
+		t.Fatal("a keychain ref without a store must fail loudly, not resolve to nothing")
 	}
 }

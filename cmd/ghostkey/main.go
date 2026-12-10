@@ -28,12 +28,15 @@ import (
 
 	"github.com/jhaji2911/ghostkey/internal/audit"
 	"github.com/jhaji2911/ghostkey/internal/config"
+	"github.com/jhaji2911/ghostkey/internal/dashboard"
+	"github.com/jhaji2911/ghostkey/internal/keystore"
+	"github.com/jhaji2911/ghostkey/internal/policy"
 	"github.com/jhaji2911/ghostkey/internal/proxy"
 	"github.com/jhaji2911/ghostkey/internal/vault"
 )
 
 // Version is injected by the build system via -ldflags.
-var Version = "v0.1.4"
+var Version = "v0.2.0"
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -60,6 +63,8 @@ func rootCmd() *cobra.Command {
 		wrapCmd(),
 		caCmd(),
 		vaultCmd(),
+		policyCmd(),
+		dashboardCmd(),
 		auditCmd(),
 		doctorCmd(),
 		scanCmd(),
@@ -124,6 +129,7 @@ vault:
   backend: file
   file_path: "./secrets.yaml"
   watch_file: true
+  store: STORE   # keychain: real keys live in the OS secret store; file: plain text in secrets.yaml
 
 audit:
   enabled: true
@@ -137,6 +143,16 @@ ca:
 
 const defaultVaultMappingsTemplate = `# secrets.yaml — keep this file out of git
 mappings: {}
+
+# Where each ghost token may be redeemed. Tokens named after a known provider
+# (GHOST::openai-*, GHOST::anthropic-*, GHOST::github-*, ...) get that provider's
+# hosts automatically; anything else must be listed here or it is never injected.
+#
+# policies:
+#   GHOST::billing-api:
+#     hosts: [api.billing.example.com]
+#     in: [header]          # header, query, body, path (default: header)
+policies: {}
 `
 
 var providerEnvVars = map[string][]string{
@@ -148,7 +164,8 @@ var providerEnvVars = map[string][]string{
 }
 
 type secretsFile struct {
-	Mappings map[string]string `yaml:"mappings"`
+	Mappings map[string]string        `yaml:"mappings"`
+	Policies map[string]policy.Policy `yaml:"policies,omitempty"`
 }
 
 // ----------------------------------------------------------------------------
@@ -178,7 +195,12 @@ func initCmd() *cobra.Command {
 			configPath := filepath.Join(absDir, "ghostkey.yaml")
 			secretsPath := filepath.Join(absDir, "secrets.yaml")
 
-			if err := writeBootstrapFile(configPath, defaultConfigTemplate, force); err != nil {
+			store := "file"
+			if ks, err := keystore.Default(); err == nil {
+				store = "keychain"
+				fmt.Printf("  ✓ Real keys will be kept in the %s, not in a file\n", ks.Name())
+			}
+			if err := writeBootstrapFile(configPath, strings.Replace(defaultConfigTemplate, "store: STORE", "store: "+store, 1), force); err != nil {
 				return err
 			}
 			if err := writeBootstrapFile(secretsPath, defaultVaultMappingsTemplate, force); err != nil {
@@ -275,7 +297,18 @@ func startCmd() *cobra.Command {
 			// Build and start proxy
 			p := proxy.New(cfg, v, ca, a, logger)
 
-			fmt.Printf("  Listening on %s...\n\n", cfg.Proxy.ListenAddr)
+			fmt.Printf("  Listening on %s...\n", cfg.Proxy.ListenAddr)
+			var dash *dashboard.Server
+			if cfg.Dashboard.Enabled && cfg.Audit.Enabled && cfg.Audit.FilePath != "" {
+				dash = dashboard.New(cfg.Dashboard.ListenAddr, cfg.Audit.FilePath, dashboardInfo(cfg, v, ca))
+				go func() {
+					if err := dash.ListenAndServe(); err != nil {
+						logger.Warn("dashboard: not started", zap.Error(err))
+					}
+				}()
+				fmt.Printf("  Receipts:  http://%s\n", cfg.Dashboard.ListenAddr)
+			}
+			fmt.Println()
 
 			// Graceful shutdown on SIGINT / SIGTERM
 			quit := make(chan os.Signal, 1)
@@ -290,6 +323,9 @@ func startCmd() *cobra.Command {
 			case <-quit:
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
+				if dash != nil {
+					_ = dash.Shutdown(ctx)
+				}
 				return p.Shutdown(ctx)
 			}
 		},
@@ -443,26 +479,48 @@ func caShowCmd() *cobra.Command {
 }
 
 func caRegenCmd() *cobra.Command {
-	return &cobra.Command{
+	var constrain bool
+	var cfgFile string
+	cmd := &cobra.Command{
 		Use:   "regen",
 		Short: "Regenerate the CA certificate (invalidates all cached leaf certs)",
+		Long: `Regenerate the local CA.
+
+With --constrain, the new CA can only sign for the hosts your tokens are bound to.
+Even if ~/.ghostkey/ca.key is stolen, it can't be used to impersonate any other
+site to this machine. Re-run after adding a token for a new provider.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := os.UserHomeDir()
-			if err != nil {
+			var permitted []string
+			if constrain {
+				cfg, err := config.Load(cfgFile)
+				if err != nil {
+					return err
+				}
+				v, closeFn, err := buildVault(cfg, zap.NewNop())
+				if err != nil {
+					return err
+				}
+				defer closeFn()
+				permitted = policy.Hosts(v.ListGhosts(), v.Policies())
+				if len(permitted) == 0 {
+					return fmt.Errorf("no tokens are bound to any host yet; add one with 'ghostkey vault add' first")
+				}
+			}
+			if _, err := proxy.RegenerateCA(permitted); err != nil {
 				return err
 			}
-			certPath := home + "/.ghostkey/ca.crt"
-			keyPath := home + "/.ghostkey/ca.key"
-			_ = os.Remove(certPath)
-			_ = os.Remove(keyPath)
-			_, err = proxy.NewCAManager("", "")
-			if err != nil {
-				return err
+			if constrain {
+				fmt.Printf("CA regenerated, limited to: %s\n", strings.Join(permitted, ", "))
+			} else {
+				fmt.Println("CA regenerated.")
 			}
-			fmt.Println("CA regenerated. Run 'ghostkey ca install' to trust it again.")
+			fmt.Println("Run 'ghostkey ca install' to trust it again.")
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&constrain, "constrain", false, "Limit the CA to the hosts your tokens are bound to")
+	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	return cmd
 }
 
 // ----------------------------------------------------------------------------
@@ -481,6 +539,7 @@ func vaultCmd() *cobra.Command {
 		vaultListCmd(&cfgFile),
 		vaultAddCmd(&cfgFile),
 		vaultRevokeCmd(&cfgFile),
+		vaultMigrateCmd(&cfgFile),
 	)
 	return v
 }
@@ -514,17 +573,26 @@ func vaultListCmd(cfgFile *string) *cobra.Command {
 }
 
 func vaultAddCmd(cfgFile *string) *cobra.Command {
-	return &cobra.Command{
+	var hosts, parts []string
+	var allowHTTP bool
+	cmd := &cobra.Command{
 		Use:   "add [ghost-token]",
 		Short: "Add a ghost→real mapping (interactive secure prompt, token never in shell history)",
-		Args:  cobra.MaximumNArgs(1),
+		Long: `Add a ghost→real mapping. The real token is read from a hidden prompt.
+
+Every token is bound to the hosts it may be sent to. Tokens named after a known
+provider (GHOST::openai-prod, GHOST::anthropic, GHOST::github-ci, ...) use that
+provider's hosts. For anything else, pass --host:
+
+  ghostkey vault add GHOST::billing --host api.billing.example.com`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var ghost string
 			if len(args) > 0 {
 				ghost = args[0]
 			} else {
 				fmt.Print("\n  Enter ghost token name (e.g. GHOST::openai): ")
-				reader := bufio.NewReader(os.Stdin)
+				reader := stdin
 				input, err := reader.ReadString('\n')
 				if err != nil {
 					return fmt.Errorf("could not read input: %w", err)
@@ -543,7 +611,21 @@ func vaultAddCmd(cfgFile *string) *cobra.Command {
 				return err
 			}
 
-			fmt.Printf("\n  Adding credential for %s\n\n", ghost)
+			// Decide where the token may go before asking for the secret.
+			var explicit *policy.Policy
+			if len(hosts) > 0 {
+				p := policy.Policy{Hosts: hosts, In: parts, AllowHTTP: allowHTTP}
+				if err := p.Validate(); err != nil {
+					return err
+				}
+				explicit = &p
+			} else if _, src := policy.Resolve(ghost, nil); src == policy.SourceNone {
+				return fmt.Errorf("%s isn't named after a known provider, so GhostKey doesn't know where it may be sent.\n  Re-run with the API host, e.g.: ghostkey vault add %s --host api.example.com", ghost, ghost)
+			}
+			bound, _ := policy.Resolve(ghost, map[string]policy.Policy{ghost: derefPolicy(explicit)})
+
+			fmt.Printf("\n  Adding credential for %s\n", ghost)
+			fmt.Printf("  Only redeemed for: %s (in: %s)\n\n", strings.Join(bound.Hosts, ", "), strings.Join(bound.In, ", "))
 			fmt.Printf("  Real token (hidden): ")
 			real, err := readPassword()
 			if err != nil {
@@ -572,11 +654,26 @@ func vaultAddCmd(cfgFile *string) *cobra.Command {
 
 			// Write to secrets file if using file backend
 			if cfg.Vault.Backend == "file" && cfg.Vault.FilePath != "" {
-				if err := upsertSecretsFileMapping(cfg.Vault.FilePath, ghost, real); err != nil {
+				value := real
+				if cfg.Vault.Store == "keychain" {
+					ks, err := keystore.Default()
+					if err != nil {
+						return err
+					}
+					if err := storeAndCheck(ks, ghost, real); err != nil {
+						return err
+					}
+					value = keystore.Ref
+					fmt.Printf("  ✓ Real key saved in the %s\n", ks.Name())
+				}
+				if err := upsertSecretsFileMapping(cfg.Vault.FilePath, ghost, value, explicit); err != nil {
 					return err
 				}
 			} else {
 				fmt.Printf("  Added %s (write to your secrets source to persist)\n", ghost)
+				if explicit != nil {
+					fmt.Printf("  Add this to ghostkey.yaml:\n\n    tokens:\n      - ghost: %s\n        hosts: [%s]\n\n", ghost, strings.Join(explicit.Hosts, ", "))
+				}
 			}
 
 			// Derive a friendly name for the export hint (strip "GHOST::" prefix, uppercase)
@@ -587,6 +684,17 @@ func vaultAddCmd(cfgFile *string) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringSliceVar(&hosts, "host", nil, "Host this token may be sent to (repeatable; *.example.com for subdomains)")
+	cmd.Flags().StringSliceVar(&parts, "in", nil, "Where the token may appear: header, query, body, path (default header)")
+	cmd.Flags().BoolVar(&allowHTTP, "allow-http", false, "Allow sending this token over plain HTTP (not recommended)")
+	return cmd
+}
+
+func derefPolicy(p *policy.Policy) policy.Policy {
+	if p == nil {
+		return policy.Policy{}
+	}
+	return *p
 }
 
 func vaultRevokeCmd(cfgFile *string) *cobra.Command {
@@ -620,7 +728,7 @@ func vaultRevokeCmd(cfgFile *string) *cobra.Command {
 					fmt.Printf("    [%d] %s\n", i+1, g)
 				}
 				fmt.Print("\n  Select token to revoke (number) or name: ")
-				reader := bufio.NewReader(os.Stdin)
+				reader := stdin
 				input, err := reader.ReadString('\n')
 				if err != nil {
 					return fmt.Errorf("could not read input: %w", err)
@@ -647,6 +755,13 @@ func vaultRevokeCmd(cfgFile *string) *cobra.Command {
 			}
 
 			if cfg.Vault.Backend == "file" && cfg.Vault.FilePath != "" {
+				if sf, err := loadSecretsFile(cfg.Vault.FilePath); err == nil && keystore.IsRef(sf.Mappings[ghost]) {
+					if ks, err := keystore.Default(); err == nil {
+						if err := ks.Delete(ghost); err != nil && err != keystore.ErrNotFound {
+							return fmt.Errorf("remove %s from the %s: %w", ghost, ks.Name(), err)
+						}
+					}
+				}
 				removed, err := removeSecretsFileMapping(cfg.Vault.FilePath, ghost)
 				if err != nil {
 					return err
@@ -675,7 +790,7 @@ func auditCmd() *cobra.Command {
 		Use:   "audit",
 		Short: "Inspect the audit log",
 	}
-	a.AddCommand(auditTailCmd(), auditStatsCmd())
+	a.AddCommand(auditTailCmd(), auditStatsCmd(), auditVerifyCmd())
 	return a
 }
 
@@ -995,6 +1110,40 @@ func doctorCmd() *cobra.Command {
 					defer closeFn()
 					count := len(v.ListGhosts())
 					fmt.Printf("  [✓] Vault:        %d credential(s) registered\n", count)
+					if fv, ok := v.(*vault.FileVault); ok {
+						inStore, plain := fv.StoredSecurely()
+						if plain > 0 {
+							fmt.Printf("  [⚠] Storage:      %d key(s) in plain text in %s\n", plain, cfg.Vault.FilePath)
+							fmt.Printf("      Fix: ghostkey vault migrate   (moves them into the OS keychain)\n")
+							issues++
+						} else if inStore > 0 {
+							fmt.Printf("  [✓] Storage:      all %d key(s) in the OS keychain\n", inStore)
+						}
+					}
+					var unbound []string
+					for _, g := range v.ListGhosts() {
+						if _, src := policy.Resolve(g, v.Policies()); src == policy.SourceNone {
+							unbound = append(unbound, g)
+						}
+					}
+					sort.Strings(unbound)
+					if len(unbound) > 0 {
+						fmt.Printf("  [⚠] Policies:     %s not bound to any host, so never injected\n", strings.Join(unbound, ", "))
+						fmt.Printf("      Fix: ghostkey vault add <token> --host api.example.com\n")
+						issues++
+					} else if count > 0 {
+						fmt.Printf("  [✓] Policies:     every token is bound to its hosts\n")
+					}
+				}
+				if cfg.Audit.FilePath != "" {
+					if _, err := os.Stat(cfg.Audit.FilePath); err == nil {
+						if r, err := audit.Verify(cfg.Audit.FilePath); err != nil {
+							fmt.Printf("  [✗] Audit log:    hash chain broken — %v\n", err)
+							issues++
+						} else {
+							fmt.Printf("  [✓] Audit log:    %d events, hash chain intact\n", r.Events)
+						}
+					}
 				}
 			}
 
@@ -1215,7 +1364,7 @@ func scanCmd() *cobra.Command {
 			fmt.Printf("  all %d of these real credentials.\n\n", len(matches))
 
 			fmt.Printf("  Fix automatically? [y/N]: ")
-			reader := bufio.NewReader(os.Stdin)
+			reader := stdin
 			answer, _ := reader.ReadString('\n')
 			answer = strings.TrimSpace(strings.ToLower(answer))
 
@@ -1476,6 +1625,21 @@ func buildLogger(verbose bool) (*zap.Logger, error) {
 // buildVault constructs the appropriate Vault implementation from config.
 // The returned closeFn should be deferred by the caller.
 func buildVault(cfg *config.Config, logger *zap.Logger) (vault.Vault, func(), error) {
+	v, closeFn, err := buildVaultBackend(cfg, logger)
+	if err != nil {
+		return nil, closeFn, err
+	}
+	for _, e := range cfg.Tokens {
+		if err := e.Validate(); err != nil {
+			closeFn()
+			return nil, func() {}, fmt.Errorf("config: tokens: %s: %w", e.Ghost, err)
+		}
+		v.SetPolicy(e.Ghost, e.Policy)
+	}
+	return v, closeFn, nil
+}
+
+func buildVaultBackend(cfg *config.Config, logger *zap.Logger) (vault.Vault, func(), error) {
 	noop := func() {}
 
 	switch cfg.Vault.Backend {
@@ -1484,7 +1648,9 @@ func buildVault(cfg *config.Config, logger *zap.Logger) (vault.Vault, func(), er
 			return vault.NewMemoryVault(), noop, nil
 		}
 		if cfg.Vault.FilePath != "" {
-			fv, err := vault.NewFileVault(cfg.Vault.FilePath, cfg.Vault.WatchFile, logger)
+			// The store is only consulted for values written as "keychain:".
+			ks, _ := keystore.Default()
+			fv, err := vault.NewFileVaultWithStore(cfg.Vault.FilePath, cfg.Vault.WatchFile, logger, ks)
 			if err != nil {
 				return nil, noop, err
 			}
@@ -1653,12 +1819,18 @@ func writeSecretsFile(path string, sf *secretsFile) error {
 	return nil
 }
 
-func upsertSecretsFileMapping(path, ghost, real string) error {
+func upsertSecretsFileMapping(path, ghost, real string, p *policy.Policy) error {
 	sf, err := loadSecretsFile(path)
 	if err != nil {
 		return err
 	}
 	sf.Mappings[ghost] = real
+	if p != nil {
+		if sf.Policies == nil {
+			sf.Policies = map[string]policy.Policy{}
+		}
+		sf.Policies[ghost] = *p
+	}
 	if err := writeSecretsFile(path, sf); err != nil {
 		return err
 	}
@@ -1675,6 +1847,7 @@ func removeSecretsFileMapping(path, ghost string) (bool, error) {
 		return false, nil
 	}
 	delete(sf.Mappings, ghost)
+	delete(sf.Policies, ghost)
 	if err := writeSecretsFile(path, sf); err != nil {
 		return false, err
 	}
@@ -1682,7 +1855,7 @@ func removeSecretsFileMapping(path, ghost string) (bool, error) {
 }
 
 func printAuditEvent(e audit.Event) {
-	fmt.Printf("[%s] %-12s  %-30s  %s %s  rewrites=%d  tokens=%v\n",
+	fmt.Printf("[%s] %-10s  %-30s  %s %s  rewrites=%d  tokens=%v",
 		e.Timestamp.Format(time.RFC3339),
 		e.EventType,
 		e.Upstream,
@@ -1691,6 +1864,10 @@ func printAuditEvent(e audit.Event) {
 		e.Rewrites,
 		e.GhostTokens,
 	)
+	if e.Reason != "" {
+		fmt.Printf("  (%s)", e.Reason)
+	}
+	fmt.Println()
 }
 
 // readPassword reads a password from the terminal without echoing it.
@@ -1700,10 +1877,285 @@ func readPassword() (string, error) {
 		b, err := term.ReadPassword(int(syscall.Stdin))
 		return string(b), err
 	}
-	// Non-terminal fallback (piped input)
-	scanner := bufio.NewScanner(os.Stdin)
-	if scanner.Scan() {
-		return strings.TrimSpace(scanner.Text()), nil
+	// Non-terminal fallback (piped input). One shared reader, so a second prompt
+	// gets the next line instead of whatever the first prompt's buffer swallowed.
+	line, err := stdin.ReadString('\n')
+	if err != nil && line == "" {
+		return "", nil
 	}
-	return "", nil
+	return strings.TrimSpace(line), nil
+}
+
+// stdin is the one buffered reader for every interactive prompt.
+var stdin = bufio.NewReader(os.Stdin)
+
+// ----------------------------------------------------------------------------
+// ghostkey policy
+// ----------------------------------------------------------------------------
+
+func policyCmd() *cobra.Command {
+	var cfgFile string
+	cmd := &cobra.Command{
+		Use:   "policy",
+		Short: "Show where each ghost token may be redeemed",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(cfgFile)
+			if err != nil {
+				return err
+			}
+			v, closeFn, err := buildVault(cfg, zap.NewNop())
+			if err != nil {
+				return err
+			}
+			defer closeFn()
+			ghosts := v.ListGhosts()
+			sort.Strings(ghosts)
+			if len(ghosts) == 0 {
+				fmt.Println("  (no ghost tokens registered)")
+				return nil
+			}
+			explicit := v.Policies()
+			fmt.Println()
+			for _, g := range ghosts {
+				p, src := policy.Resolve(g, explicit)
+				if src == policy.SourceNone {
+					fmt.Printf("  ✗ %-28s never injected: not bound to any host\n", g)
+					continue
+				}
+				extra := ""
+				if p.AllowHTTP {
+					extra = ", plain HTTP allowed"
+				}
+				fmt.Printf("  ✓ %-28s %s  (in: %s; %s%s)\n", g, strings.Join(p.Hosts, ", "), strings.Join(p.In, ", "), src, extra)
+			}
+			fmt.Println()
+			fmt.Println("  Only these hosts are decrypted. All other HTTPS traffic is tunneled untouched.")
+			if cfg.Proxy.InspectAll {
+				fmt.Println("  inspect_all is on: every host is decrypted, and stray tokens are blocked and logged.")
+			}
+			fmt.Println()
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	return cmd
+}
+
+func auditVerifyCmd() *cobra.Command {
+	var cfgFile string
+	cmd := &cobra.Command{
+		Use:   "verify [file]",
+		Short: "Check the audit log's hash chain for edits, deletions and insertions",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := ""
+			if len(args) > 0 {
+				path = args[0]
+			} else {
+				cfg, err := config.Load(cfgFile)
+				if err != nil {
+					return err
+				}
+				path = cfg.Audit.FilePath
+			}
+			if path == "" {
+				return fmt.Errorf("audit.file_path is not configured; pass the file to check")
+			}
+			r, err := audit.Verify(path)
+			if err != nil {
+				return fmt.Errorf("audit log %s failed verification: %w", path, err)
+			}
+			fmt.Printf("  ✓ %d events, hash chain intact\n", r.Events)
+			if r.Unchain > 0 {
+				fmt.Printf("    (%d older events predate hash chaining and can't be checked)\n", r.Unchain)
+			}
+			if r.LastHash != "" {
+				fmt.Printf("    Last hash: %s\n    Keep a copy elsewhere to detect the file being cut short.\n", r.LastHash)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	return cmd
+}
+
+// storeAndCheck writes a secret to the OS store and reads it back, so a silent
+// failure never leaves a ghost token pointing at nothing.
+func storeAndCheck(ks keystore.Store, ghost, real string) error {
+	if err := ks.Set(ghost, real); err != nil {
+		return err
+	}
+	got, err := ks.Get(ghost)
+	if err != nil || got != real {
+		return fmt.Errorf("the %s did not return %s after saving it; nothing was changed", ks.Name(), ghost)
+	}
+	return nil
+}
+
+func vaultMigrateCmd(cfgFile *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "migrate",
+		Short: "Move plain-text keys from secrets.yaml into the OS keychain",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(*cfgFile)
+			if err != nil {
+				return err
+			}
+			if cfg.Vault.Backend != "file" || cfg.Vault.FilePath == "" {
+				return fmt.Errorf("migrate works with the file backend")
+			}
+			ks, err := keystore.Default()
+			if err != nil {
+				return err
+			}
+			sf, err := loadSecretsFile(cfg.Vault.FilePath)
+			if err != nil {
+				return err
+			}
+			ghosts := make([]string, 0, len(sf.Mappings))
+			for g := range sf.Mappings {
+				ghosts = append(ghosts, g)
+			}
+			sort.Strings(ghosts)
+			moved := 0
+			for _, g := range ghosts {
+				if keystore.IsRef(sf.Mappings[g]) {
+					continue
+				}
+				if err := storeAndCheck(ks, g, sf.Mappings[g]); err != nil {
+					return fmt.Errorf("%s: %w (keys moved so far are saved)", g, err)
+				}
+				sf.Mappings[g] = keystore.Ref
+				// Write after each key, so the file never claims a key the store doesn't have.
+				if err := writeSecretsFile(cfg.Vault.FilePath, sf); err != nil {
+					return err
+				}
+				fmt.Printf("  ✓ %s → %s\n", g, ks.Name())
+				moved++
+			}
+			if moved == 0 {
+				fmt.Println("  Nothing to move: no plain-text keys in", cfg.Vault.FilePath)
+				return nil
+			}
+			if err := setStoreInConfig(cfg); err != nil {
+				fmt.Printf("  Note: set vault.store: keychain in your config so new keys go there too (%v)\n", err)
+			}
+			fmt.Printf("\n  Moved %d key(s). %s now holds only ghost names and policies.\n", moved, cfg.Vault.FilePath)
+			fmt.Println("  If the file was ever committed or backed up, rotate those keys at the provider.")
+			return nil
+		},
+	}
+}
+
+// setStoreInConfig switches vault.store to keychain in the config file in place,
+// keeping the rest of the file as it is.
+func setStoreInConfig(cfg *config.Config) error {
+	if cfg.Vault.Store == "keychain" {
+		return nil
+	}
+	path := config.UsedFile()
+	if path == "" {
+		return fmt.Errorf("no config file in use")
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // the config file GhostKey loaded
+	if err != nil {
+		return err
+	}
+	s := string(data)
+	switch {
+	case regexp.MustCompile(`(?m)^\s+store:`).MatchString(s):
+		s = regexp.MustCompile(`(?m)^(\s+store:\s*)\S+`).ReplaceAllString(s, "${1}keychain")
+	case regexp.MustCompile(`(?m)^vault:\s*$`).MatchString(s):
+		s = regexp.MustCompile(`(?m)^vault:\s*$`).ReplaceAllString(s, "vault:\n  store: keychain")
+	default:
+		return fmt.Errorf("no vault section found")
+	}
+	return os.WriteFile(path, []byte(s), 0600) //nolint:gosec // the config file GhostKey itself loaded
+}
+
+// dashboardInfo describes tokens and settings for the receipts page. It never
+// includes a real credential.
+func dashboardInfo(cfg *config.Config, v vault.Vault, ca *proxy.CAManager) func() dashboard.Info {
+	return func() dashboard.Info {
+		info := dashboard.Info{Version: Version, ProxyAddr: cfg.Proxy.ListenAddr, InspectAll: cfg.Proxy.InspectAll, RequirePQ: cfg.Proxy.RequirePQ}
+		if ca != nil {
+			info.CAConstrained, info.CAHosts = ca.Constrained()
+		}
+		ghosts := v.ListGhosts()
+		sort.Strings(ghosts)
+		explicit := v.Policies()
+		fv, isFile := v.(*vault.FileVault)
+		for _, g := range ghosts {
+			p, src := policy.Resolve(g, explicit)
+			stored := "file"
+			switch {
+			case cfg.Vault.Backend == "env":
+				stored = "env"
+			case isFile && fv.InStore(g):
+				stored = "keychain"
+			}
+			info.Tokens = append(info.Tokens, dashboard.Token{Ghost: g, Hosts: p.Hosts, In: p.In, Source: string(src), Stored: stored})
+		}
+		return info
+	}
+}
+
+func dashboardCmd() *cobra.Command {
+	var cfgFile string
+	var noOpen bool
+	cmd := &cobra.Command{
+		Use:   "dashboard",
+		Short: "Open the local receipts page: what GhostKey injected, blocked and scrubbed",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(cfgFile)
+			if err != nil {
+				return err
+			}
+			if cfg.Audit.FilePath == "" {
+				return fmt.Errorf("audit.file_path is not configured, so there is nothing to show")
+			}
+			url := "http://" + cfg.Dashboard.ListenAddr
+			// If the proxy is already serving it, just open it.
+			if c, err := net.DialTimeout("tcp", cfg.Dashboard.ListenAddr, 300*time.Millisecond); err == nil {
+				_ = c.Close()
+				fmt.Printf("  Receipts: %s\n", url)
+				if !noOpen {
+					openBrowser(url)
+				}
+				return nil
+			}
+			v, closeFn, err := buildVault(cfg, zap.NewNop())
+			if err != nil {
+				return err
+			}
+			defer closeFn()
+			ca, _ := proxy.NewCAManager(cfg.CA.CertFile, cfg.CA.KeyFile)
+			dash := dashboard.New(cfg.Dashboard.ListenAddr, cfg.Audit.FilePath, dashboardInfo(cfg, v, ca))
+			ln, err := net.Listen("tcp", cfg.Dashboard.ListenAddr)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("  Receipts: %s  (Ctrl-C to stop)\n", url)
+			if !noOpen {
+				openBrowser(url)
+			}
+			return dash.Serve(ln)
+		},
+	}
+	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Don't open a browser")
+	return cmd
+}
+
+func openBrowser(url string) {
+	var c *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		c = exec.Command("open", url) //nolint:gosec // our own localhost URL
+	case "linux":
+		c = exec.Command("xdg-open", url) //nolint:gosec // our own localhost URL
+	default:
+		return
+	}
+	_ = c.Start()
 }

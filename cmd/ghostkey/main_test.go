@@ -56,7 +56,7 @@ func TestSecretsFileUpsertAndRemove(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "secrets.yaml")
 
-	if err := upsertSecretsFileMapping(path, "GHOST::openai", "sk-real"); err != nil {
+	if err := upsertSecretsFileMapping(path, "GHOST::openai", "sk-real", nil); err != nil {
 		t.Fatalf("upsertSecretsFileMapping(): %v", err)
 	}
 
@@ -68,7 +68,7 @@ func TestSecretsFileUpsertAndRemove(t *testing.T) {
 		t.Fatalf("mapping not persisted: %#v", sf.Mappings)
 	}
 
-	if err := upsertSecretsFileMapping(path, "GHOST::openai", "sk-new"); err != nil {
+	if err := upsertSecretsFileMapping(path, "GHOST::openai", "sk-new", nil); err != nil {
 		t.Fatalf("upsertSecretsFileMapping(update): %v", err)
 	}
 	sf, err = loadSecretsFile(path)

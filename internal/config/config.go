@@ -8,14 +8,18 @@ import (
 	"strings"
 
 	"github.com/spf13/viper"
+
+	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
 // Config is the top-level GhostKey configuration.
 type Config struct {
-	Proxy ProxyConfig `yaml:"proxy" mapstructure:"proxy"`
-	Vault VaultConfig `yaml:"vault" mapstructure:"vault"`
-	Audit AuditConfig `yaml:"audit" mapstructure:"audit"`
-	CA    CAConfig    `yaml:"ca"    mapstructure:"ca"`
+	Proxy     ProxyConfig     `yaml:"proxy"  mapstructure:"proxy"`
+	Vault     VaultConfig     `yaml:"vault"  mapstructure:"vault"`
+	Audit     AuditConfig     `yaml:"audit"  mapstructure:"audit"`
+	CA        CAConfig        `yaml:"ca"        mapstructure:"ca"`
+	Dashboard DashboardConfig `yaml:"dashboard" mapstructure:"dashboard"`
+	Tokens    []policy.Entry  `yaml:"tokens" mapstructure:"tokens"`
 }
 
 // ProxyConfig configures the HTTP/HTTPS proxy listener.
@@ -23,12 +27,22 @@ type ProxyConfig struct {
 	ListenAddr   string `yaml:"listen_addr"   mapstructure:"listen_addr"`
 	ReadTimeout  int    `yaml:"read_timeout"  mapstructure:"read_timeout"`
 	WriteTimeout int    `yaml:"write_timeout" mapstructure:"write_timeout"`
+	// InspectAll decrypts every HTTPS host, not only the ones a token is bound to, so
+	// attempts to send a ghost token anywhere else are caught, blocked and logged.
+	InspectAll bool `yaml:"inspect_all" mapstructure:"inspect_all"`
+	// RequirePQ refuses to send credentials to an API host unless the TLS connection
+	// uses post-quantum hybrid key exchange (X25519MLKEM768).
+	RequirePQ bool `yaml:"require_pq" mapstructure:"require_pq"`
 }
 
 // VaultConfig configures the credential backend.
 type VaultConfig struct {
 	// Backend selects the credential store: "file", "env", or "hashicorp".
 	Backend string `yaml:"backend" mapstructure:"backend"`
+
+	// Store says where the file backend keeps new real credentials: "keychain" (the
+	// OS secret store; only the ghost name stays in the file) or "file" (plain text).
+	Store string `yaml:"store" mapstructure:"store"`
 
 	// FilePath is the YAML secrets file for the "file" backend.
 	FilePath  string `yaml:"file_path"  mapstructure:"file_path"`
@@ -49,6 +63,12 @@ type AuditConfig struct {
 	FilePath string `yaml:"file_path" mapstructure:"file_path"`
 	// Format is "json" (NDJSON) or "text".
 	Format string `yaml:"format" mapstructure:"format"`
+}
+
+// DashboardConfig configures the local receipts page served by `ghostkey start`.
+type DashboardConfig struct {
+	Enabled    bool   `yaml:"enabled"     mapstructure:"enabled"`
+	ListenAddr string `yaml:"listen_addr" mapstructure:"listen_addr"`
 }
 
 // CAConfig configures the TLS certificate authority used for MITM interception.
@@ -74,6 +94,8 @@ func Load(cfgFile string) (*Config, error) {
 	v.SetDefault("vault.watch_file", true)
 	v.SetDefault("audit.enabled", true)
 	v.SetDefault("audit.format", "json")
+	v.SetDefault("dashboard.enabled", true)
+	v.SetDefault("dashboard.listen_addr", "127.0.0.1:9877")
 
 	// File-based config
 	if cfgFile != "" {
@@ -97,6 +119,7 @@ func Load(cfgFile string) (*Config, error) {
 		}
 	}
 
+	usedFile = v.ConfigFileUsed()
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("config: unmarshal: %w", err)
@@ -104,6 +127,11 @@ func Load(cfgFile string) (*Config, error) {
 	resolveRelativePaths(&cfg, v.ConfigFileUsed())
 	return &cfg, nil
 }
+
+var usedFile string
+
+// UsedFile returns the config file the last Load read, or "" if none.
+func UsedFile() string { return usedFile }
 
 func resolveRelativePaths(cfg *Config, configPath string) {
 	if configPath == "" {

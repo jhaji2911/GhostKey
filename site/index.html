@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GhostKey</title>
+<meta name="description" content="GhostKey keeps real API keys out of your AI agent's reach. The agent holds a placeholder; a local proxy swaps in the real key only for the hosts it belongs to.">
+<meta property="og:title" content="GhostKey: agents send the ghost, servers get the key">
+<meta property="og:description" content="A credential firewall for AI agents. Open source, single binary, runs on your machine.">
+<meta name="theme-color" content="#0b0c0f">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0f'/%3E%3Cpath d='M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z' fill='%237cf5c8'/%3E%3Ccircle cx='13' cy='14' r='1.6' fill='%230b0c0f'/%3E%3Ccircle cx='19' cy='14' r='1.6' fill='%230b0c0f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<header class="top gutter">
+  <div class="inner bar">
+    <a class="brand" href="#top" aria-label="GhostKey home">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z" fill="currentColor"/><circle cx="13" cy="14" r="1.6" class="eye"/><circle cx="19" cy="14" r="1.6" class="eye"/></svg>
+      GhostKey
+    </a>
+    <nav aria-label="Sections">
+      <a href="#try">Try it</a>
+      <a href="#how">How it works</a>
+      <a href="#receipts">Receipts</a>
+      <a href="#install">Install</a>
+      <a href="#limits">Limits</a>
+    </nav>
+    <a class="btn small" href="https://github.com/jhaji2911/GhostKey" rel="noopener">GitHub</a>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero gutter">
+    <div class="inner">
+      <p class="eyebrow">Credential firewall for AI agents · open source · v0.2</p>
+      <h1>Your agent never holds&nbsp;the&nbsp;key.</h1>
+      <p class="lede">The agent gets a placeholder like <code>GHOST::openai-prod</code>. A local proxy swaps in the real key on the way out, but only for the hosts that key belongs to. Prompt-inject the agent all you like: there's nothing in it worth stealing.</p>
+      <div class="cta">
+        <a class="btn primary" href="#try">Try to steal a key</a>
+        <button class="btn copy" type="button" data-copy="brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey && brew install ghostkey"><span class="mono">brew install ghostkey</span><span class="copied" aria-live="polite"></span></button>
+      </div>
+      <div class="swap" aria-label="What each side sees">
+        <div class="swap-row"><span class="who">Agent sees</span><code class="ghost">Authorization: Bearer GHOST::openai-prod</code></div>
+        <div class="swap-row"><span class="who">api.openai.com gets</span><code class="real">Authorization: Bearer sk-proj-<span class="mask">••••••••••••</span></code></div>
+        <div class="swap-row"><span class="who">attacker.example gets</span><code class="dead">nothing (403, logged)</code></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="try gutter" id="try">
+    <div class="inner">
+      <div class="sec-head">
+        <h2>Try to steal the key</h2>
+        <p>Pick what the agent does. This runs the same policy rules as the proxy, and writes a real SHA-256 hash-chained audit log in your browser.</p>
+      </div>
+
+      <div class="sim">
+        <div class="scenarios" role="radiogroup" aria-label="Scenario" id="scenarios"></div>
+
+        <label class="toggle"><input type="checkbox" id="inspect"> <span><b>inspect_all</b>: decrypt every host, so stray tokens are caught and logged instead of just tunneled</span></label>
+
+        <div class="lanes" aria-live="polite">
+          <div class="lane" id="lane-agent">
+            <div class="lane-head"><span class="dot"></span>Agent</div>
+            <pre class="req" id="agent-req"></pre>
+            <div class="lane-sub">reads back</div>
+            <pre class="resp" id="agent-resp"></pre>
+          </div>
+          <div class="lane gk" id="lane-gk">
+            <div class="lane-head"><span class="dot"></span>GhostKey</div>
+            <ol class="checks" id="checks"></ol>
+            <div class="verdict" id="verdict"></div>
+          </div>
+          <div class="lane" id="lane-server">
+            <div class="lane-head"><span class="dot"></span><span id="server-name">Server</span></div>
+            <pre class="req" id="server-req"></pre>
+            <div class="lane-sub">responds</div>
+            <pre class="resp" id="server-resp"></pre>
+          </div>
+        </div>
+
+        <div class="audit">
+          <div class="audit-head">
+            <span>~/.ghostkey/ghostkey-audit.ndjson</span>
+            <span class="audit-actions">
+              <button class="btn tiny" type="button" id="tamper">Tamper with line 1</button>
+              <button class="btn tiny" type="button" id="verify">ghostkey audit verify</button>
+            </span>
+          </div>
+          <pre id="audit-log" class="audit-log"></pre>
+          <div id="verify-out" class="verify-out" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="how gutter" id="how">
+    <div class="inner">
+      <div class="sec-head">
+        <h2>How it works</h2>
+        <p>One Go binary on your machine. No cloud, no account, no agent SDK.</p>
+      </div>
+      <ol class="steps">
+        <li><h3>Placeholders, not keys</h3><p>Each real credential gets a ghost token. The agent's environment, context window and logs only ever contain the ghost.</p></li>
+        <li><h3>Bound to hosts</h3><p>Every token is tied to the hosts it may reach, the part of the request it may appear in, and HTTPS. Unknown tokens are never injected. GhostKey fails closed.</p></li>
+        <li><h3>Only API traffic is decrypted</h3><p>TLS is intercepted only for hosts a token is bound to. Everything else is an untouched tunnel, so GhostKey never sees your other traffic.</p></li>
+        <li><h3>Echoes are scrubbed</h3><p>If an API reflects the real key back, GhostKey swaps it for the ghost before the agent reads it, even mid-stream.</p></li>
+        <li><h3>Evidence you can check</h3><p>Every injection, block and scrub lands in a hash-chained log. <code>ghostkey audit verify</code> catches any edited or deleted line.</p></li>
+        <li><h3>Keychain, not a file</h3><p>Real keys live in the macOS Keychain or Linux Secret Service. The config on disk holds only ghost names and where each may go.</p></li>
+        <li><h3>Quantum-safe where it can be</h3><p>Connections to OpenAI and Anthropic already use hybrid ML-KEM key exchange. Every request records which kind it used, and <code>require_pq</code> refuses the rest.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="receipts gutter" id="receipts">
+    <div class="inner receipts-inner">
+      <div class="sec-head">
+        <h2>See what it saved you</h2>
+        <p>A local page at <code>127.0.0.1:9877</code> shows every key used, misuse blocked and echo scrubbed, live, plus which requests were quantum-safe. Download a receipt with your totals; it never contains a token name or a key.</p>
+      </div>
+      <div class="dash" aria-label="Example of the receipts dashboard">
+        <div class="dash-bar"><span class="dash-dot"></span>GhostKey receipts <span class="dash-live">● Live</span></div>
+        <p class="dash-h">GhostKey stopped 2 attempts to misuse a key today.</p>
+        <div class="dash-tiles">
+          <div style="--c: var(--ghost)"><b>148</b><span>keys used, unseen</span></div>
+          <div style="--c: var(--block)"><b>2</b><span>misuse attempts blocked</span></div>
+          <div style="--c: var(--real)"><b>3</b><span>echoed keys scrubbed</span></div>
+          <div style="--c: var(--tunnel)"><b>91%</b><span>quantum-safe requests</span></div>
+        </div>
+        <ol class="dash-feed">
+          <li><span class="ok">✓</span>GHOST::anthropic used for api.anthropic.com <em>quantum-safe</em></li>
+          <li><span class="no">✗</span>Blocked GHOST::openai-prod → pastebin.example: host is not in the token's policy</li>
+          <li><span class="sc">⟲</span>Scrubbed 1 echoed key from api.openai.com</li>
+        </ol>
+        <p class="dash-note">Illustrative numbers.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="fixes gutter">
+    <div class="inner fixes-inner">
+      <div>
+        <p class="eyebrow warn">v0.2 security release</p>
+        <h2>We found two ways our own proxy leaked keys. Both are fixed.</h2>
+      </div>
+      <div class="fix-list">
+        <div class="fix"><h3>Any host could redeem a ghost</h3><p>Before v0.2, sending <code>GHOST::x</code> to any server got the real key substituted in. A placeholder is only safe if it's useless everywhere else, so tokens are now bound to their hosts.</p></div>
+        <div class="fix"><h3>Scrubbing ran backwards</h3><p>The response path turned ghost tokens <em>into</em> real keys, so a server echoing a placeholder put the key in the agent's context. Responses now replace real keys with ghosts.</p></div>
+        <p class="quiet">If you run v0.1.x, upgrade. The <a href="https://github.com/jhaji2911/GhostKey#changelog" rel="noopener">changelog</a> has the details.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="install gutter" id="install">
+    <div class="inner">
+      <div class="sec-head">
+        <h2>Install</h2>
+        <p>macOS and Linux. Five commands, then your agent runs exactly as before.</p>
+      </div>
+      <div class="term">
+        <div class="term-bar"><span></span><span></span><span></span><button class="btn tiny copy" type="button" id="copy-install">Copy<span class="copied" aria-live="polite"></span></button></div>
+<pre id="install-cmds"><span class="c"># install</span>
+brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey
+brew install ghostkey
+
+<span class="c"># config and a local CA in ~/.ghostkey; keys go to your OS keychain</span>
+ghostkey init
+ghostkey ca install
+
+<span class="c"># hidden prompt for the real key; bound to api.openai.com automatically</span>
+ghostkey vault add GHOST::openai
+
+<span class="c"># run the proxy, then your agent through it</span>
+ghostkey start
+ghostkey wrap -- python agent.py
+
+<span class="c"># see what it caught</span>
+ghostkey dashboard</pre>
+      </div>
+
+      <div class="presets">
+        <h3>Bound automatically</h3>
+        <p class="quiet">Name a token after its provider and it gets that provider's hosts. Anything else takes <code>--host</code>.</p>
+        <ul class="chips" id="presets"></ul>
+        <pre class="snippet">ghostkey vault add GHOST::billing --host api.billing.example.com
+ghostkey ca regen --constrain   <span class="c"># CA can only sign for your bound hosts</span></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="limits gutter" id="limits">
+    <div class="inner limits-grid">
+      <div>
+        <h2>What it stops</h2>
+        <ul class="ticks">
+          <li>Prompt injection that tries to exfiltrate keys</li>
+          <li>Keys leaking into logs, traces and model context</li>
+          <li>APIs echoing the key back to the agent</li>
+          <li>Keys sent over plain HTTP or smuggled into request bodies</li>
+          <li>Silent edits to the audit trail</li>
+          <li>Keys sitting in plain-text config files</li>
+          <li>"Harvest now, decrypt later" on post-quantum APIs</li>
+        </ul>
+      </div>
+      <div>
+        <h2>What it doesn't</h2>
+        <ul class="crosses">
+          <li>Someone with OS access to the proxy or <code>~/.ghostkey</code></li>
+          <li>Misuse of a key at its own provider: scope your keys</li>
+          <li>An agent that ignores <code>HTTPS_PROXY</code>: sandbox it</li>
+          <li>HTTP/2, gRPC and WebSockets to bound hosts (not yet)</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="gutter">
+  <div class="inner foot">
+    <span class="brand small"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z" fill="currentColor"/><circle cx="13" cy="14" r="1.6" class="eye"/><circle cx="19" cy="14" r="1.6" class="eye"/></svg>GhostKey</span>
+    <span class="quiet">Agents send the ghost. Servers get the key.</span>
+    <span class="quiet"><a href="https://github.com/jhaji2911/GhostKey" rel="noopener">Source</a> · Built by EEntropy Systems</span>
+  </div>
+</footer>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

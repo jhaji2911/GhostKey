@@ -93,3 +93,18 @@ func TestLoadEnvOverride(t *testing.T) {
 		t.Errorf("env override: got %q, want 127.0.0.1:5555", cfg.Proxy.ListenAddr)
 	}
 }
+
+func TestTokensKeepTokenCase(t *testing.T) {
+	path := t.TempDir() + "/ghostkey.yaml"
+	yaml := "tokens:\n  - ghost: GHOST::Billing-API\n    hosts: [api.billing.example.com]\n    in: [header, query]\n"
+	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Tokens) != 1 || cfg.Tokens[0].Ghost != "GHOST::Billing-API" || cfg.Tokens[0].Hosts[0] != "api.billing.example.com" || len(cfg.Tokens[0].In) != 2 {
+		t.Fatalf("got %+v", cfg.Tokens)
+	}
+}

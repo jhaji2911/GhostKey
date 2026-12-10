@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jhaji2911/ghostkey/internal/policy"
 	"github.com/jhaji2911/ghostkey/internal/vault"
 )
 
@@ -15,7 +16,15 @@ func setupVault() vault.Vault {
 	v := vault.NewMemoryVault()
 	v.Register("GHOST::my-key", "sk-real-secret")
 	v.Register("GHOST::github", "ghp_realtoken")
+	any := policy.Policy{Hosts: []string{"api.openai.com", "api.example.com"}, In: []string{"header", "query", "body", "path"}}
+	v.SetPolicy("GHOST::my-key", any)
+	v.SetPolicy("GHOST::github", any)
 	return v
+}
+
+// rw rewrites a request for the host and scheme in its own URL.
+func rw(req *http.Request, v vault.Vault) (*http.Request, []RewriteEvent, error) {
+	return RewriteRequest(req, v, Target{Host: req.URL.Host, Secure: req.URL.Scheme == "https"})
 }
 
 func TestRewriteAuthorizationHeader(t *testing.T) {
@@ -23,7 +32,7 @@ func TestRewriteAuthorizationHeader(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://api.openai.com/v1/chat", nil)
 	req.Header.Set("Authorization", "Bearer GHOST::my-key")
 
-	out, evts, err := RewriteRequest(req, v)
+	out, evts, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest: %v", err)
 	}
@@ -47,7 +56,7 @@ func TestRewriteJSONBody(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://api.example.com/v1", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
-	out, evts, err := RewriteRequest(req, v)
+	out, evts, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest: %v", err)
 	}
@@ -67,7 +76,7 @@ func TestRewriteURLQueryParam(t *testing.T) {
 	v := setupVault()
 	req, _ := http.NewRequest("GET", "https://api.example.com/data?token=GHOST::my-key&foo=bar", nil)
 
-	out, evts, err := RewriteRequest(req, v)
+	out, evts, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest: %v", err)
 	}
@@ -85,7 +94,7 @@ func TestRewriteMultipleGhostTokens(t *testing.T) {
 	body := `{"openai": "GHOST::my-key", "github": "GHOST::github"}`
 	req, _ := http.NewRequest("POST", "https://api.example.com/", strings.NewReader(body))
 
-	_, evts, err := RewriteRequest(req, v)
+	_, evts, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest: %v", err)
 	}
@@ -99,7 +108,7 @@ func TestNoGhostTokenUnchanged(t *testing.T) {
 	req, _ := http.NewRequest("GET", "https://api.example.com/", nil)
 	req.Header.Set("Authorization", "Bearer regular-token")
 
-	_, evts, err := RewriteRequest(req, v)
+	_, evts, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest: %v", err)
 	}
@@ -114,7 +123,7 @@ func TestContentLengthUpdatedAfterRewrite(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://api.example.com/", strings.NewReader(body))
 	req.Header.Set("Content-Length", "0") // intentionally wrong
 
-	out, evts, err := RewriteRequest(req, v)
+	out, evts, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest: %v", err)
 	}
@@ -146,7 +155,7 @@ func TestGzipBodyRewrite(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://api.example.com/", &buf)
 	req.Header.Set("Content-Encoding", "gzip")
 
-	out, evts, err := RewriteRequest(req, v)
+	out, evts, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest gzip: %v", err)
 	}
@@ -175,16 +184,36 @@ func TestRewriteResponseScrubsEchoedToken(t *testing.T) {
 	v := setupVault()
 	resp := &http.Response{
 		StatusCode: 400,
-		Header:     make(http.Header),
-		Body:       io.NopCloser(strings.NewReader(`{"error": "invalid key GHOST::my-key"}`)),
+		ProtoMajor: 1, ProtoMinor: 1,
+		Header: http.Header{"X-Echo": {"Bearer sk-real-secret"}},
+		Body:   io.NopCloser(strings.NewReader(`{"error": "invalid key sk-real-secret"}`)),
 	}
 
-	_, evts, err := RewriteResponse(resp, v)
-	if err != nil {
-		t.Fatalf("RewriteResponse: %v", err)
+	out, evts := RewriteResponse(resp, v, nil)
+	body, _ := io.ReadAll(out.Body)
+	if strings.Contains(string(body), "sk-real-secret") || strings.Contains(out.Header.Get("X-Echo"), "sk-real-secret") {
+		t.Fatalf("real key reached the agent: body %q, header %q", body, out.Header.Get("X-Echo"))
+	}
+	if !strings.Contains(string(body), "GHOST::my-key") {
+		t.Errorf("echoed key should become its ghost token, got %q", body)
 	}
 	if len(evts) == 0 {
-		t.Error("expected scrub events in echoed response")
+		t.Error("expected a header scrub event")
+	}
+}
+
+func TestRewriteResponseNeverRedeemsGhostTokens(t *testing.T) {
+	v := setupVault()
+	resp := &http.Response{
+		StatusCode: 200,
+		ProtoMajor: 1, ProtoMinor: 1,
+		Header: make(http.Header),
+		Body:   io.NopCloser(strings.NewReader(`{"echo": "GHOST::my-key"}`)),
+	}
+	out, _ := RewriteResponse(resp, v, nil)
+	body, _ := io.ReadAll(out.Body)
+	if strings.Contains(string(body), "sk-real-secret") {
+		t.Fatalf("a ghost token in a response was turned into the real key: %q", body)
 	}
 }
 
@@ -194,7 +223,7 @@ func TestProxyHeadersRemoved(t *testing.T) {
 	req.Header.Set("Proxy-Authorization", "Basic abc123")
 	req.Header.Set("Proxy-Connection", "keep-alive")
 
-	out, _, err := RewriteRequest(req, v)
+	out, _, err := rw(req, v)
 	if err != nil {
 		t.Fatalf("RewriteRequest: %v", err)
 	}
