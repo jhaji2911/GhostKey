@@ -28,12 +28,13 @@ import (
 
 	"github.com/jhaji2911/ghostkey/internal/audit"
 	"github.com/jhaji2911/ghostkey/internal/config"
+	"github.com/jhaji2911/ghostkey/internal/policy"
 	"github.com/jhaji2911/ghostkey/internal/proxy"
 	"github.com/jhaji2911/ghostkey/internal/vault"
 )
 
 // Version is injected by the build system via -ldflags.
-var Version = "v0.1.4"
+var Version = "v0.2.0"
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -60,6 +61,7 @@ func rootCmd() *cobra.Command {
 		wrapCmd(),
 		caCmd(),
 		vaultCmd(),
+		policyCmd(),
 		auditCmd(),
 		doctorCmd(),
 		scanCmd(),
@@ -137,6 +139,16 @@ ca:
 
 const defaultVaultMappingsTemplate = `# secrets.yaml — keep this file out of git
 mappings: {}
+
+# Where each ghost token may be redeemed. Tokens named after a known provider
+# (GHOST::openai-*, GHOST::anthropic-*, GHOST::github-*, ...) get that provider's
+# hosts automatically; anything else must be listed here or it is never injected.
+#
+# policies:
+#   GHOST::billing-api:
+#     hosts: [api.billing.example.com]
+#     in: [header]          # header, query, body, path (default: header)
+policies: {}
 `
 
 var providerEnvVars = map[string][]string{
@@ -148,7 +160,8 @@ var providerEnvVars = map[string][]string{
 }
 
 type secretsFile struct {
-	Mappings map[string]string `yaml:"mappings"`
+	Mappings map[string]string        `yaml:"mappings"`
+	Policies map[string]policy.Policy `yaml:"policies,omitempty"`
 }
 
 // ----------------------------------------------------------------------------
@@ -443,26 +456,48 @@ func caShowCmd() *cobra.Command {
 }
 
 func caRegenCmd() *cobra.Command {
-	return &cobra.Command{
+	var constrain bool
+	var cfgFile string
+	cmd := &cobra.Command{
 		Use:   "regen",
 		Short: "Regenerate the CA certificate (invalidates all cached leaf certs)",
+		Long: `Regenerate the local CA.
+
+With --constrain, the new CA can only sign for the hosts your tokens are bound to.
+Even if ~/.ghostkey/ca.key is stolen, it can't be used to impersonate any other
+site to this machine. Re-run after adding a token for a new provider.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := os.UserHomeDir()
-			if err != nil {
+			var permitted []string
+			if constrain {
+				cfg, err := config.Load(cfgFile)
+				if err != nil {
+					return err
+				}
+				v, closeFn, err := buildVault(cfg, zap.NewNop())
+				if err != nil {
+					return err
+				}
+				defer closeFn()
+				permitted = policy.Hosts(v.ListGhosts(), v.Policies())
+				if len(permitted) == 0 {
+					return fmt.Errorf("no tokens are bound to any host yet; add one with 'ghostkey vault add' first")
+				}
+			}
+			if _, err := proxy.RegenerateCA(permitted); err != nil {
 				return err
 			}
-			certPath := home + "/.ghostkey/ca.crt"
-			keyPath := home + "/.ghostkey/ca.key"
-			_ = os.Remove(certPath)
-			_ = os.Remove(keyPath)
-			_, err = proxy.NewCAManager("", "")
-			if err != nil {
-				return err
+			if constrain {
+				fmt.Printf("CA regenerated, limited to: %s\n", strings.Join(permitted, ", "))
+			} else {
+				fmt.Println("CA regenerated.")
 			}
-			fmt.Println("CA regenerated. Run 'ghostkey ca install' to trust it again.")
+			fmt.Println("Run 'ghostkey ca install' to trust it again.")
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&constrain, "constrain", false, "Limit the CA to the hosts your tokens are bound to")
+	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	return cmd
 }
 
 // ----------------------------------------------------------------------------
@@ -514,10 +549,19 @@ func vaultListCmd(cfgFile *string) *cobra.Command {
 }
 
 func vaultAddCmd(cfgFile *string) *cobra.Command {
-	return &cobra.Command{
+	var hosts, parts []string
+	var allowHTTP bool
+	cmd := &cobra.Command{
 		Use:   "add [ghost-token]",
 		Short: "Add a ghost→real mapping (interactive secure prompt, token never in shell history)",
-		Args:  cobra.MaximumNArgs(1),
+		Long: `Add a ghost→real mapping. The real token is read from a hidden prompt.
+
+Every token is bound to the hosts it may be sent to. Tokens named after a known
+provider (GHOST::openai-prod, GHOST::anthropic, GHOST::github-ci, ...) use that
+provider's hosts. For anything else, pass --host:
+
+  ghostkey vault add GHOST::billing --host api.billing.example.com`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var ghost string
 			if len(args) > 0 {
@@ -543,7 +587,21 @@ func vaultAddCmd(cfgFile *string) *cobra.Command {
 				return err
 			}
 
-			fmt.Printf("\n  Adding credential for %s\n\n", ghost)
+			// Decide where the token may go before asking for the secret.
+			var explicit *policy.Policy
+			if len(hosts) > 0 {
+				p := policy.Policy{Hosts: hosts, In: parts, AllowHTTP: allowHTTP}
+				if err := p.Validate(); err != nil {
+					return err
+				}
+				explicit = &p
+			} else if _, src := policy.Resolve(ghost, nil); src == policy.SourceNone {
+				return fmt.Errorf("%s isn't named after a known provider, so GhostKey doesn't know where it may be sent.\n  Re-run with the API host, e.g.: ghostkey vault add %s --host api.example.com", ghost, ghost)
+			}
+			bound, _ := policy.Resolve(ghost, map[string]policy.Policy{ghost: derefPolicy(explicit)})
+
+			fmt.Printf("\n  Adding credential for %s\n", ghost)
+			fmt.Printf("  Only redeemed for: %s (in: %s)\n\n", strings.Join(bound.Hosts, ", "), strings.Join(bound.In, ", "))
 			fmt.Printf("  Real token (hidden): ")
 			real, err := readPassword()
 			if err != nil {
@@ -572,11 +630,14 @@ func vaultAddCmd(cfgFile *string) *cobra.Command {
 
 			// Write to secrets file if using file backend
 			if cfg.Vault.Backend == "file" && cfg.Vault.FilePath != "" {
-				if err := upsertSecretsFileMapping(cfg.Vault.FilePath, ghost, real); err != nil {
+				if err := upsertSecretsFileMapping(cfg.Vault.FilePath, ghost, real, explicit); err != nil {
 					return err
 				}
 			} else {
 				fmt.Printf("  Added %s (write to your secrets source to persist)\n", ghost)
+				if explicit != nil {
+					fmt.Printf("  Add this to ghostkey.yaml:\n\n    tokens:\n      - ghost: %s\n        hosts: [%s]\n\n", ghost, strings.Join(explicit.Hosts, ", "))
+				}
 			}
 
 			// Derive a friendly name for the export hint (strip "GHOST::" prefix, uppercase)
@@ -587,6 +648,17 @@ func vaultAddCmd(cfgFile *string) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringSliceVar(&hosts, "host", nil, "Host this token may be sent to (repeatable; *.example.com for subdomains)")
+	cmd.Flags().StringSliceVar(&parts, "in", nil, "Where the token may appear: header, query, body, path (default header)")
+	cmd.Flags().BoolVar(&allowHTTP, "allow-http", false, "Allow sending this token over plain HTTP (not recommended)")
+	return cmd
+}
+
+func derefPolicy(p *policy.Policy) policy.Policy {
+	if p == nil {
+		return policy.Policy{}
+	}
+	return *p
 }
 
 func vaultRevokeCmd(cfgFile *string) *cobra.Command {
@@ -675,7 +747,7 @@ func auditCmd() *cobra.Command {
 		Use:   "audit",
 		Short: "Inspect the audit log",
 	}
-	a.AddCommand(auditTailCmd(), auditStatsCmd())
+	a.AddCommand(auditTailCmd(), auditStatsCmd(), auditVerifyCmd())
 	return a
 }
 
@@ -995,6 +1067,30 @@ func doctorCmd() *cobra.Command {
 					defer closeFn()
 					count := len(v.ListGhosts())
 					fmt.Printf("  [✓] Vault:        %d credential(s) registered\n", count)
+					var unbound []string
+					for _, g := range v.ListGhosts() {
+						if _, src := policy.Resolve(g, v.Policies()); src == policy.SourceNone {
+							unbound = append(unbound, g)
+						}
+					}
+					sort.Strings(unbound)
+					if len(unbound) > 0 {
+						fmt.Printf("  [⚠] Policies:     %s not bound to any host, so never injected\n", strings.Join(unbound, ", "))
+						fmt.Printf("      Fix: ghostkey vault add <token> --host api.example.com\n")
+						issues++
+					} else if count > 0 {
+						fmt.Printf("  [✓] Policies:     every token is bound to its hosts\n")
+					}
+				}
+				if cfg.Audit.FilePath != "" {
+					if _, err := os.Stat(cfg.Audit.FilePath); err == nil {
+						if r, err := audit.Verify(cfg.Audit.FilePath); err != nil {
+							fmt.Printf("  [✗] Audit log:    hash chain broken — %v\n", err)
+							issues++
+						} else {
+							fmt.Printf("  [✓] Audit log:    %d events, hash chain intact\n", r.Events)
+						}
+					}
 				}
 			}
 
@@ -1476,6 +1572,21 @@ func buildLogger(verbose bool) (*zap.Logger, error) {
 // buildVault constructs the appropriate Vault implementation from config.
 // The returned closeFn should be deferred by the caller.
 func buildVault(cfg *config.Config, logger *zap.Logger) (vault.Vault, func(), error) {
+	v, closeFn, err := buildVaultBackend(cfg, logger)
+	if err != nil {
+		return nil, closeFn, err
+	}
+	for _, e := range cfg.Tokens {
+		if err := e.Validate(); err != nil {
+			closeFn()
+			return nil, func() {}, fmt.Errorf("config: tokens: %s: %w", e.Ghost, err)
+		}
+		v.SetPolicy(e.Ghost, e.Policy)
+	}
+	return v, closeFn, nil
+}
+
+func buildVaultBackend(cfg *config.Config, logger *zap.Logger) (vault.Vault, func(), error) {
 	noop := func() {}
 
 	switch cfg.Vault.Backend {
@@ -1653,12 +1764,18 @@ func writeSecretsFile(path string, sf *secretsFile) error {
 	return nil
 }
 
-func upsertSecretsFileMapping(path, ghost, real string) error {
+func upsertSecretsFileMapping(path, ghost, real string, p *policy.Policy) error {
 	sf, err := loadSecretsFile(path)
 	if err != nil {
 		return err
 	}
 	sf.Mappings[ghost] = real
+	if p != nil {
+		if sf.Policies == nil {
+			sf.Policies = map[string]policy.Policy{}
+		}
+		sf.Policies[ghost] = *p
+	}
 	if err := writeSecretsFile(path, sf); err != nil {
 		return err
 	}
@@ -1675,6 +1792,7 @@ func removeSecretsFileMapping(path, ghost string) (bool, error) {
 		return false, nil
 	}
 	delete(sf.Mappings, ghost)
+	delete(sf.Policies, ghost)
 	if err := writeSecretsFile(path, sf); err != nil {
 		return false, err
 	}
@@ -1682,7 +1800,7 @@ func removeSecretsFileMapping(path, ghost string) (bool, error) {
 }
 
 func printAuditEvent(e audit.Event) {
-	fmt.Printf("[%s] %-12s  %-30s  %s %s  rewrites=%d  tokens=%v\n",
+	fmt.Printf("[%s] %-10s  %-30s  %s %s  rewrites=%d  tokens=%v",
 		e.Timestamp.Format(time.RFC3339),
 		e.EventType,
 		e.Upstream,
@@ -1691,6 +1809,10 @@ func printAuditEvent(e audit.Event) {
 		e.Rewrites,
 		e.GhostTokens,
 	)
+	if e.Reason != "" {
+		fmt.Printf("  (%s)", e.Reason)
+	}
+	fmt.Println()
 }
 
 // readPassword reads a password from the terminal without echoing it.
@@ -1706,4 +1828,94 @@ func readPassword() (string, error) {
 		return strings.TrimSpace(scanner.Text()), nil
 	}
 	return "", nil
+}
+
+// ----------------------------------------------------------------------------
+// ghostkey policy
+// ----------------------------------------------------------------------------
+
+func policyCmd() *cobra.Command {
+	var cfgFile string
+	cmd := &cobra.Command{
+		Use:   "policy",
+		Short: "Show where each ghost token may be redeemed",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(cfgFile)
+			if err != nil {
+				return err
+			}
+			v, closeFn, err := buildVault(cfg, zap.NewNop())
+			if err != nil {
+				return err
+			}
+			defer closeFn()
+			ghosts := v.ListGhosts()
+			sort.Strings(ghosts)
+			if len(ghosts) == 0 {
+				fmt.Println("  (no ghost tokens registered)")
+				return nil
+			}
+			explicit := v.Policies()
+			fmt.Println()
+			for _, g := range ghosts {
+				p, src := policy.Resolve(g, explicit)
+				if src == policy.SourceNone {
+					fmt.Printf("  ✗ %-28s never injected: not bound to any host\n", g)
+					continue
+				}
+				extra := ""
+				if p.AllowHTTP {
+					extra = ", plain HTTP allowed"
+				}
+				fmt.Printf("  ✓ %-28s %s  (in: %s; %s%s)\n", g, strings.Join(p.Hosts, ", "), strings.Join(p.In, ", "), src, extra)
+			}
+			fmt.Println()
+			fmt.Println("  Only these hosts are decrypted. All other HTTPS traffic is tunneled untouched.")
+			if cfg.Proxy.InspectAll {
+				fmt.Println("  inspect_all is on: every host is decrypted, and stray tokens are blocked and logged.")
+			}
+			fmt.Println()
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	return cmd
+}
+
+func auditVerifyCmd() *cobra.Command {
+	var cfgFile string
+	cmd := &cobra.Command{
+		Use:   "verify [file]",
+		Short: "Check the audit log's hash chain for edits, deletions and insertions",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := ""
+			if len(args) > 0 {
+				path = args[0]
+			} else {
+				cfg, err := config.Load(cfgFile)
+				if err != nil {
+					return err
+				}
+				path = cfg.Audit.FilePath
+			}
+			if path == "" {
+				return fmt.Errorf("audit.file_path is not configured; pass the file to check")
+			}
+			r, err := audit.Verify(path)
+			if err != nil {
+				return fmt.Errorf("audit log %s failed verification: %w", path, err)
+			}
+			fmt.Printf("  ✓ %d events, hash chain intact\n", r.Events)
+			if r.Unchain > 0 {
+				fmt.Printf("    (%d older events predate hash chaining and can't be checked)\n", r.Unchain)
+			}
+			if r.LastHash != "" {
+				fmt.Printf("    Last hash: %s\n    Keep a copy elsewhere to detect the file being cut short.\n", r.LastHash)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	return cmd
 }

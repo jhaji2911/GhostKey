@@ -16,6 +16,7 @@ import (
 
 	"github.com/jhaji2911/ghostkey/internal/audit"
 	"github.com/jhaji2911/ghostkey/internal/config"
+	"github.com/jhaji2911/ghostkey/internal/policy"
 	"github.com/jhaji2911/ghostkey/internal/vault"
 )
 
@@ -55,6 +56,7 @@ func TestEndToEndHTTPSInterception(t *testing.T) {
 
 	v := vault.NewMemoryVault()
 	v.Register("GHOST::test-key", "REAL_SECRET_TEST")
+	v.SetPolicy("GHOST::test-key", policy.Policy{Hosts: []string{"127.0.0.1"}})
 
 	// ------------------------------------------------------------------
 	// 3. Auditor writing to a temp file.

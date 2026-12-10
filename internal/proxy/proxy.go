@@ -6,20 +6,27 @@
 //
 // Security properties:
 //   - The AI agent only ever sees ghost tokens in its environment, logs, and context.
-//   - Real credentials are substituted in-flight, never stored anywhere the agent can read.
-//   - Every substitution is recorded in the tamper-evident audit log.
+//   - A ghost token is redeemed only for the hosts its policy names, only in the parts
+//     of the request it allows, and only over HTTPS. Anything else is refused with 403.
+//   - Real credentials echoed back by a server are replaced with their ghost tokens
+//     before the agent reads the response, including in streamed responses.
+//   - Only hosts that some token is bound to are decrypted. Everything else passes
+//     through as an opaque TLS tunnel, so GhostKey never sees that traffic.
+//   - Every substitution, block and scrub is recorded in the hash-chained audit log.
 //
 // Limitations (documented honestly):
 //   - An attacker with OS-level access to this process can read real credentials.
 //   - The GhostKey binary itself must be trusted.
-//   - HTTP/2 push is not supported (connections are proxied as HTTP/1.1).
-//   - Request bodies larger than 10 MB are not inspected for echoed tokens.
+//   - Connections are proxied as HTTP/1.1; HTTP/2, gRPC and WebSockets are not intercepted.
+//   - Request bodies larger than 10 MB are not inspected for ghost tokens.
 package proxy
 
 import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +39,7 @@ import (
 
 	"github.com/jhaji2911/ghostkey/internal/audit"
 	"github.com/jhaji2911/ghostkey/internal/config"
+	"github.com/jhaji2911/ghostkey/internal/policy"
 	"github.com/jhaji2911/ghostkey/internal/vault"
 )
 
@@ -44,6 +52,7 @@ type Proxy struct {
 	logger          *zap.Logger
 	server          *http.Server
 	upstreamTLSConf *tls.Config // nil uses system defaults; override in tests
+	dialer          net.Dialer
 }
 
 // New creates a Proxy with the given dependencies.
@@ -88,29 +97,40 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleCONNECT intercepts HTTPS tunnels with full TLS MITM.
+// shouldIntercept reports whether TLS to host is decrypted. Only hosts that some
+// registered token is bound to are intercepted, unless proxy.inspect_all is on.
+func (p *Proxy) shouldIntercept(host string) bool {
+	if p.cfg.Proxy.InspectAll {
+		return true
+	}
+	return policy.MatchesAny(host, policy.Hosts(p.vault.ListGhosts(), p.vault.Policies()))
+}
+
+// handleCONNECT handles an HTTPS tunnel request from the agent.
 //
-// Flow:
-//  1. Receive CONNECT hostname:443 from agent.
-//  2. Respond 200 Connection Established.
-//  3. Hijack the TCP connection.
-//  4. Generate/retrieve a leaf TLS cert for the hostname.
-//  5. Wrap hijacked conn as TLS server (agent-side TLS session).
-//  6. Dial upstream TLS connection.
-//  7. For each HTTP/1.1 request from the agent:
-//     a. Rewrite GHOST:: tokens.
-//     b. Forward to upstream.
-//     c. Scrub any echoed tokens from the response.
-//     d. Emit audit event.
+// For hosts a token is bound to, it decrypts the session with a leaf certificate from
+// the local CA and processes each HTTP/1.1 request:
+//  1. Redeem ghost tokens the policy allows, or refuse the request with 403.
+//  2. Forward to the real upstream over verified TLS.
+//  3. Stream the response back with real credentials replaced by ghost tokens.
+//  4. Record what happened in the audit log.
+//
+// Every other host gets an opaque TCP tunnel: no decryption, no inspection.
 func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 	host := r.Host
 	if host == "" {
 		host = r.URL.Host
 	}
+	host = ensureDefaultPort(host, "443")
 
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "hijacking not supported", http.StatusInternalServerError)
+		return
+	}
+
+	if !p.shouldIntercept(host) {
+		p.tunnel(w, hijacker, host)
 		return
 	}
 
@@ -140,6 +160,7 @@ func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 	agentTLS := tls.Server(conn, &tls.Config{
 		Certificates: []tls.Certificate{*leafCert},
 		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
 	})
 	if err := agentTLS.Handshake(); err != nil {
 		p.logger.Debug("proxy: agent TLS handshake", zap.String("host", host), zap.Error(err))
@@ -147,23 +168,34 @@ func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = agentTLS.Close() }()
 
-	// Server-side TLS: GhostKey connects to the real upstream.
+	// Server-side TLS: GhostKey connects to the real upstream and verifies it.
 	upConf := &tls.Config{
 		ServerName: hostWithoutPort(host),
 		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"http/1.1"},
 	}
 	if p.upstreamTLSConf != nil {
 		upConf.InsecureSkipVerify = p.upstreamTLSConf.InsecureSkipVerify //nolint:gosec
 		upConf.RootCAs = p.upstreamTLSConf.RootCAs
 	}
-	upstream, err := tls.Dial("tcp", ensureDefaultPort(host, "443"), upConf)
-	if err != nil {
+	var upstream *tls.Conn
+	dial := func() error {
+		if upstream != nil {
+			_ = upstream.Close()
+		}
+		c, err := tls.DialWithDialer(&p.dialer, "tcp", host, upConf)
+		upstream = c
+		return err
+	}
+	if err := dial(); err != nil {
 		p.logger.Error("proxy: upstream dial", zap.String("host", host), zap.Error(err))
 		return
 	}
 	defer func() { _ = upstream.Close() }()
+	// One reader for the life of the upstream connection, so bytes read ahead for
+	// one response are not lost to the next.
+	upReader := bufio.NewReader(upstream)
 
-	// Process one HTTP/1.1 request at a time over the intercepted TLS session.
 	agentReader := bufio.NewReader(agentTLS)
 	for {
 		req, readErr := http.ReadRequest(agentReader)
@@ -176,29 +208,34 @@ func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 		req.URL.Host = host
 		req.URL.Scheme = "https"
 
-		rewritten, reqEvts, rwErr := RewriteRequest(req, p.vault)
+		rewritten, reqEvts, rwErr := RewriteRequest(req, p.vault, Target{Host: host, Secure: true})
 		if rwErr != nil {
+			var blocked *BlockedError
+			if errors.As(rwErr, &blocked) {
+				p.block(req, blocked)
+				if err := blockedResponse(req, blocked).Write(agentTLS); err != nil {
+					return
+				}
+				continue
+			}
 			p.logger.Error("proxy: rewrite request", zap.Error(rwErr))
 			return
 		}
+		// Ask for an uncompressed body so the response can be scrubbed as it streams.
+		rewritten.Header.Set("Accept-Encoding", "identity")
 
 		if writeErr := rewritten.Write(upstream); writeErr != nil {
 			p.logger.Error("proxy: write upstream", zap.Error(writeErr))
 			return
 		}
 
-		resp, respErr := http.ReadResponse(bufio.NewReader(upstream), rewritten)
+		resp, respErr := http.ReadResponse(upReader, rewritten)
 		if respErr != nil {
 			p.logger.Error("proxy: read response", zap.Error(respErr))
 			return
 		}
 
-		resp, respEvts, scrubErr := RewriteResponse(resp, p.vault)
-		if scrubErr != nil {
-			p.logger.Error("proxy: scrub response", zap.Error(scrubErr))
-			_ = resp.Body.Close()
-			return
-		}
+		resp, respEvts := RewriteResponse(resp, p.vault, func(n int) { p.scrubbed(req, host, n) })
 
 		// Audit BEFORE writing the response to the client so the log entry is
 		// durable by the time client.Do() returns (avoids a race in tests and
@@ -206,19 +243,67 @@ func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 		all := append(reqEvts, respEvts...)
 		p.emitAudit(req, host, all)
 
-		if writeErr := resp.Write(agentTLS); writeErr != nil {
+		writeErr := resp.Write(agentTLS)
+		_ = resp.Body.Close()
+		if writeErr != nil {
 			p.logger.Debug("proxy: write agent", zap.Error(writeErr))
-			_ = resp.Body.Close()
 			return
 		}
-		_ = resp.Body.Close()
+		if resp.Close {
+			// Upstream closed its side; reconnect before the agent's next request.
+			if err := dial(); err != nil {
+				return
+			}
+			upReader = bufio.NewReader(upstream)
+		}
 	}
 }
 
-// handleHTTP forwards plain HTTP (port 80 or already-decrypted) requests.
-func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
-	rewritten, reqEvts, err := RewriteRequest(r, p.vault)
+// tunnel splices the agent and the upstream together without decrypting anything.
+func (p *Proxy) tunnel(w http.ResponseWriter, hijacker http.Hijacker, host string) {
+	upstream, err := p.dialer.Dial("tcp", host)
 	if err != nil {
+		p.logger.Debug("proxy: tunnel dial", zap.String("host", host), zap.Error(err))
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = upstream.Close() }()
+
+	w.WriteHeader(http.StatusOK)
+	conn, brw, err := hijacker.Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	if err := brw.Flush(); err != nil {
+		return
+	}
+	// Bytes the agent sent right after CONNECT may already sit in the buffer.
+	if n := brw.Reader.Buffered(); n > 0 {
+		pending, _ := brw.Peek(n)
+		if _, err := upstream.Write(pending); err != nil {
+			return
+		}
+	}
+
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(upstream, conn); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(conn, upstream); done <- struct{}{} }()
+	<-done
+}
+
+// handleHTTP forwards plain HTTP requests. Ghost tokens are only redeemed here when a
+// token's policy sets allow_http, since anything sent over plain HTTP can be read on
+// the network.
+func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
+	rewritten, reqEvts, err := RewriteRequest(r, p.vault, Target{Host: r.Host, Secure: false})
+	if err != nil {
+		var blocked *BlockedError
+		if errors.As(err, &blocked) {
+			p.block(r, blocked)
+			writeBlocked(w, blocked)
+			return
+		}
 		p.logger.Error("proxy: rewrite HTTP request", zap.Error(err))
 		http.Error(w, "internal proxy error", http.StatusInternalServerError)
 		return
@@ -232,17 +317,13 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if rewritten.URL.Host == "" {
 		rewritten.URL.Host = r.Host
 	}
+	rewritten.Header.Set("Accept-Encoding", "identity")
 
 	rp := &httputil.ReverseProxy{
 		Director: func(*http.Request) {}, // already configured above
 		ModifyResponse: func(resp *http.Response) error {
-			resp, respEvts, scrubErr := RewriteResponse(resp, p.vault)
-			if scrubErr != nil {
-				return scrubErr
-			}
-			all := append(reqEvts, respEvts...)
-			p.emitAudit(r, r.Host, all)
-			_ = resp
+			_, respEvts := RewriteResponse(resp, p.vault, func(n int) { p.scrubbed(r, r.Host, n) })
+			p.emitAudit(r, r.Host, append(reqEvts, respEvts...))
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, e error) {
@@ -251,6 +332,65 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	rp.ServeHTTP(w, rewritten)
+}
+
+// block records a refused request.
+func (p *Proxy) block(req *http.Request, b *BlockedError) {
+	p.logger.Warn("proxy: blocked credential use",
+		zap.String("ghost", b.GhostToken), zap.String("host", b.Host),
+		zap.String("location", b.Location), zap.String("reason", b.Reason))
+	p.auditor.Log(audit.Event{
+		EventType:   audit.EventBlocked,
+		GhostTokens: []string{b.GhostToken},
+		Upstream:    b.Host,
+		Method:      req.Method,
+		Path:        req.URL.Path,
+		Locations:   []string{b.Location},
+		Reason:      b.Reason,
+	})
+}
+
+// scrubbed records real credentials removed from a response body.
+func (p *Proxy) scrubbed(req *http.Request, host string, n int) {
+	p.auditor.Log(audit.Event{
+		EventType: audit.EventScrub,
+		Upstream:  host,
+		Method:    req.Method,
+		Path:      req.URL.Path,
+		Locations: []string{"resp:body"},
+		Rewrites:  n,
+		Reason:    "real credential echoed by the server was replaced with its ghost token",
+	})
+}
+
+func blockedBody(b *BlockedError) []byte {
+	body, _ := json.Marshal(map[string]any{"error": map[string]string{
+		"type":    "ghostkey_blocked",
+		"message": "GhostKey refused to send " + b.GhostToken + " to " + hostWithoutPort(b.Host) + ": " + b.Reason + ".",
+		"token":   b.GhostToken,
+		"host":    hostWithoutPort(b.Host),
+	}})
+	return body
+}
+
+func blockedResponse(req *http.Request, b *BlockedError) *http.Response {
+	body := blockedBody(b)
+	return &http.Response{
+		StatusCode:    http.StatusForbidden,
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Request:       req,
+		Header:        http.Header{"Content-Type": {"application/json"}, "X-Ghostkey-Blocked": {"1"}},
+		ContentLength: int64(len(body)),
+		Body:          io.NopCloser(strings.NewReader(string(body))),
+	}
+}
+
+func writeBlocked(w http.ResponseWriter, b *BlockedError) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Ghostkey-Blocked", "1")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write(blockedBody(b))
 }
 
 // emitAudit logs an interception event with ghost tokens (never real tokens).

@@ -8,11 +8,14 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
+
+	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
 // secretsFile is the on-disk YAML structure for a secrets file.
 type secretsFile struct {
-	Mappings map[string]string `yaml:"mappings"`
+	Mappings map[string]string        `yaml:"mappings"`
+	Policies map[string]policy.Policy `yaml:"policies,omitempty"`
 }
 
 // FileVault is a Vault backed by a YAML file with optional hot-reload via fsnotify.
@@ -20,6 +23,7 @@ type secretsFile struct {
 // Hot-reload allows credential rotation without restarting the proxy: edit secrets.yaml
 // and the in-memory map is updated atomically within milliseconds.
 type FileVault struct {
+	policyStore
 	mu       sync.RWMutex
 	mappings map[string]string
 	path     string
@@ -67,12 +71,22 @@ func (f *FileVault) reload() error {
 	if sf.Mappings == nil {
 		sf.Mappings = make(map[string]string)
 	}
+	for ghost, p := range sf.Policies {
+		if err := p.Validate(); err != nil {
+			return fmt.Errorf("vault: %q in %q: %w", ghost, f.path, err)
+		}
+	}
+	if sf.Policies == nil {
+		sf.Policies = make(map[string]policy.Policy)
+	}
 	f.mu.Lock()
 	f.mappings = sf.Mappings
 	f.mu.Unlock()
+	f.replacePolicies(sf.Policies)
 	f.logger.Info("vault: credentials loaded",
 		zap.String("file", f.path),
 		zap.Int("count", len(sf.Mappings)),
+		zap.Int("policies", len(sf.Policies)),
 	)
 	return nil
 }
@@ -151,6 +165,7 @@ func (f *FileVault) ListGhosts() []string {
 // Mappings in this vault map ghost tokens to environment variable NAMES (not values),
 // e.g.: "GHOST::openai" → "OPENAI_API_KEY".
 type EnvVault struct {
+	policyStore
 	mu       sync.RWMutex
 	mappings map[string]string // ghost → env var name
 }

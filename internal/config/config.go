@@ -8,14 +8,17 @@ import (
 	"strings"
 
 	"github.com/spf13/viper"
+
+	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
 // Config is the top-level GhostKey configuration.
 type Config struct {
-	Proxy ProxyConfig `yaml:"proxy" mapstructure:"proxy"`
-	Vault VaultConfig `yaml:"vault" mapstructure:"vault"`
-	Audit AuditConfig `yaml:"audit" mapstructure:"audit"`
-	CA    CAConfig    `yaml:"ca"    mapstructure:"ca"`
+	Proxy  ProxyConfig    `yaml:"proxy"  mapstructure:"proxy"`
+	Vault  VaultConfig    `yaml:"vault"  mapstructure:"vault"`
+	Audit  AuditConfig    `yaml:"audit"  mapstructure:"audit"`
+	CA     CAConfig       `yaml:"ca"     mapstructure:"ca"`
+	Tokens []policy.Entry `yaml:"tokens" mapstructure:"tokens"`
 }
 
 // ProxyConfig configures the HTTP/HTTPS proxy listener.
@@ -23,6 +26,9 @@ type ProxyConfig struct {
 	ListenAddr   string `yaml:"listen_addr"   mapstructure:"listen_addr"`
 	ReadTimeout  int    `yaml:"read_timeout"  mapstructure:"read_timeout"`
 	WriteTimeout int    `yaml:"write_timeout" mapstructure:"write_timeout"`
+	// InspectAll decrypts every HTTPS host, not only the ones a token is bound to, so
+	// attempts to send a ghost token anywhere else are caught, blocked and logged.
+	InspectAll bool `yaml:"inspect_all" mapstructure:"inspect_all"`
 }
 
 // VaultConfig configures the credential backend.

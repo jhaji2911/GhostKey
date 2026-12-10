@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
 func TestMemoryVaultRoundTrip(t *testing.T) {
@@ -139,5 +141,31 @@ func TestValidateGhostToken(t *testing.T) {
 		if err := ValidateGhostToken(tok); err == nil {
 			t.Errorf("%q should be invalid", tok)
 		}
+	}
+}
+
+func TestFileVaultLoadsPolicies(t *testing.T) {
+	path := t.TempDir() + "/secrets.yaml"
+	data := "mappings:\n  GHOST::billing: real-billing-key\npolicies:\n  GHOST::billing:\n    hosts: [api.billing.example.com]\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fv, err := NewFileVault(path, false, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fv.SetPolicy("GHOST::other", policy.Policy{Hosts: []string{"x.example.com"}})
+	p := fv.Policies()
+	if len(p["GHOST::billing"].Hosts) != 1 || len(p["GHOST::other"].Hosts) != 1 {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+func TestFileVaultRejectsBadPolicy(t *testing.T) {
+	path := t.TempDir() + "/secrets.yaml"
+	data := "mappings:\n  GHOST::billing: k\npolicies:\n  GHOST::billing:\n    hosts: [\"https://api.example.com\"]\n"
+	_ = os.WriteFile(path, []byte(data), 0600)
+	if _, err := NewFileVault(path, false, zap.NewNop()); err == nil {
+		t.Fatal("a URL in hosts should be rejected")
 	}
 }
