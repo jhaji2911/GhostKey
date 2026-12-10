@@ -178,9 +178,42 @@ fn detectors() -> &'static [Detector] {
     })
 }
 
+/// A value found by something other than the built-in detectors, such as the
+/// on-device model in the extension, which finds names and street addresses.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Extra {
+    pub kind: String,
+    pub value: String,
+}
+
+/// Kinds an `Extra` may have, with their descriptions.
+fn extra_kind(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "NAME" => Some(("NAME", "person's name")),
+        "ADDRESS" => Some(("ADDRESS", "street address")),
+        _ => None,
+    }
+}
+
 /// Everything sensitive in `text`, in order, without overlaps.
 pub fn scan(text: &str) -> Vec<Finding> {
+    scan_with(text, &[])
+}
+
+/// Like `scan`, plus every occurrence of the `extra` values. Built-in detectors win
+/// where they overlap, because their matches are validated.
+pub fn scan_with(text: &str, extra: &[Extra]) -> Vec<Finding> {
     let mut all: Vec<(u8, Finding)> = Vec::new();
+    for e in extra {
+        let Some((kind, detail)) = extra_kind(&e.kind) else { continue };
+        let value = e.value.trim();
+        if value.chars().count() < 2 {
+            continue;
+        }
+        for (start, m) in text.match_indices(value) {
+            all.push((30, Finding { kind, detail, start, end: start + m.len(), value: m.to_string() }));
+        }
+    }
     for det in detectors() {
         for m in det.re.find_iter(text) {
             if (det.check)(m.as_str()) {
@@ -225,7 +258,8 @@ pub struct Masked {
 fn normalize(kind: &str, v: &str) -> String {
     match kind {
         "CARD" | "AADHAAR" | "PHONE" | "IBAN" => v.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '+').collect(),
-        "EMAIL" | "UPI" => v.to_ascii_lowercase(),
+        "EMAIL" | "UPI" | "NAME" => v.to_lowercase(),
+        "ADDRESS" => v.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase(),
         _ => v.to_string(),
     }
 }
@@ -245,7 +279,7 @@ pub fn preview(v: &str) -> String {
 
 fn placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\[(?:SECRET|CARD|GSTIN|IBAN|AADHAAR|PAN|IFSC|SSN|UPI|EMAIL|PHONE)_\d+\]").unwrap())
+    RE.get_or_init(|| Regex::new(r"\[(?:SECRET|CARD|GSTIN|IBAN|AADHAAR|PAN|IFSC|SSN|UPI|EMAIL|PHONE|NAME|ADDRESS)_\d+\]").unwrap())
 }
 
 impl Vault {
@@ -263,7 +297,12 @@ impl Vault {
 
     /// Replaces every sensitive value in `text` with its placeholder.
     pub fn mask(&mut self, text: &str) -> (String, Vec<Masked>) {
-        let findings = scan(text);
+        self.mask_with(text, &[])
+    }
+
+    /// Like `mask`, also masking the given `extra` values wherever they appear.
+    pub fn mask_with(&mut self, text: &str, extra: &[Extra]) -> (String, Vec<Masked>) {
+        let findings = scan_with(text, extra);
         let mut out = String::with_capacity(text.len());
         let mut masked = Vec::new();
         let mut last = 0;
@@ -356,6 +395,24 @@ mod tests {
         // A later message gets the same placeholder for the same value, in another format.
         let (second, _) = v.mask("PRIYA@EXAMPLE.COM");
         assert_eq!(second, "[EMAIL_1]");
+    }
+
+    #[test]
+    fn extra_values_from_the_model_are_masked_everywhere() {
+        let mut v = Vault::default();
+        let extra = vec![
+            Extra { kind: "NAME".into(), value: "Priya Sharma".into() },
+            Extra { kind: "ADDRESS".into(), value: "42, 3rd Cross, Indiranagar, Bengaluru 560038".into() },
+            Extra { kind: "PASSWORD".into(), value: "ignored".into() },
+        ];
+        let text = "Priya Sharma (priya@example.com) lives at 42, 3rd Cross, Indiranagar, Bengaluru 560038. Ask Priya Sharma.";
+        let (masked, found) = v.mask_with(text, &extra);
+        assert_eq!(masked, "[NAME_1] ([EMAIL_1]) lives at [ADDRESS_1]. Ask [NAME_1].");
+        assert_eq!(found.len(), 4);
+        assert_eq!(v.unmask("Dear [NAME_1]"), "Dear Priya Sharma");
+        // A validated detector wins over a model value that overlaps it.
+        let (m2, _) = Vault::default().mask_with("PAN ABCPE1234F", &[Extra { kind: "NAME".into(), value: "PAN ABCPE".into() }]);
+        assert_eq!(m2, "PAN [PAN_1]");
     }
 
     #[test]

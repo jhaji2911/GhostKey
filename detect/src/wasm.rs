@@ -5,13 +5,13 @@
 //!
 //! ```text
 //! {"op":"scan",    "text": "..."}
-//! {"op":"mask",    "text": "...", "vault": {...}}  → {"text","vault","masked":[...]}
+//! {"op":"mask",    "text": "...", "vault": {...}, "extra": [{"kind","value"}]}  → {"text","vault","masked":[...]}
 //! {"op":"unmask",  "text": "...", "vault": {...}}  → {"text"}
 //! {"op":"resolve", "placeholders": [...], "vault": {...}} → {"values": {...}}
 //! {"op":"placeholders", "text": "..."} → {"placeholders": [...]}
 //! ```
 
-use crate::{placeholders, scan, Vault};
+use crate::{placeholders, scan, Extra, Vault};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -24,6 +24,9 @@ struct Request {
     vault: Vault,
     #[serde(default)]
     placeholders: Vec<String>,
+    /// Values found by the on-device model: [{"kind": "NAME"|"ADDRESS", "value": "..."}]
+    #[serde(default)]
+    extra: Vec<Extra>,
 }
 
 /// Handles one JSON request. Also usable natively, e.g. from tests.
@@ -36,7 +39,7 @@ pub fn handle(req: &str) -> String {
         "scan" => json!({ "findings": scan(&r.text) }),
         "mask" => {
             let mut v = r.vault;
-            let (text, masked) = v.mask(&r.text);
+            let (text, masked) = v.mask_with(&r.text, &r.extra);
             json!({ "text": text, "vault": v, "masked": masked })
         }
         "unmask" => json!({ "text": r.vault.unmask(&r.text) }),
