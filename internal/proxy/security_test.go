@@ -322,3 +322,43 @@ func TestKeepAliveAcrossRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditRecordsKeyExchangeAndRequirePQ(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	// A server that only speaks classical key exchange, like some APIs today.
+	upstream.TLS = &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}
+	upstream.StartTLS()
+	defer upstream.Close()
+	v := vault.NewMemoryVault()
+	v.Register("GHOST::svc", "REAL_SECRET_VALUE_123")
+	v.SetPolicy("GHOST::svc", policy.Policy{Hosts: []string{"127.0.0.1"}})
+
+	client, _, auditPath := startProxy(t, v, &config.Config{}, upstream)
+	req, _ := http.NewRequest("GET", upstream.URL+"/", nil)
+	req.Header.Set("Authorization", "GHOST::svc")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	log, _ := os.ReadFile(auditPath) //nolint:gosec
+	if !strings.Contains(string(log), `"kex":"X25519"`) {
+		t.Fatalf("audit should record the key exchange: %s", log)
+	}
+
+	pqClient, _, pqAudit := startProxy(t, v, &config.Config{Proxy: config.ProxyConfig{RequirePQ: true}}, upstream)
+	req, _ = http.NewRequest("GET", upstream.URL+"/", nil)
+	req.Header.Set("Authorization", "GHOST::svc")
+	resp, err = pqClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("require_pq should refuse a classical-only host, got %d", resp.StatusCode)
+	}
+	log, _ = os.ReadFile(pqAudit) //nolint:gosec
+	if !strings.Contains(string(log), "post-quantum") {
+		t.Errorf("the refusal should be logged with its reason: %s", log)
+	}
+}

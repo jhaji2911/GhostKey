@@ -25,6 +25,7 @@
     <nav aria-label="Sections">
       <a href="#try">Try it</a>
       <a href="#how">How it works</a>
+      <a href="#receipts">Receipts</a>
       <a href="#install">Install</a>
       <a href="#limits">Limits</a>
     </nav>
@@ -110,7 +111,34 @@
         <li><h3>Only API traffic is decrypted</h3><p>TLS is intercepted only for hosts a token is bound to. Everything else is an untouched tunnel, so GhostKey never sees your other traffic.</p></li>
         <li><h3>Echoes are scrubbed</h3><p>If an API reflects the real key back, GhostKey swaps it for the ghost before the agent reads it, even mid-stream.</p></li>
         <li><h3>Evidence you can check</h3><p>Every injection, block and scrub lands in a hash-chained log. <code>ghostkey audit verify</code> catches any edited or deleted line.</p></li>
+        <li><h3>Keychain, not a file</h3><p>Real keys live in the macOS Keychain or Linux Secret Service. The config on disk holds only ghost names and where each may go.</p></li>
+        <li><h3>Quantum-safe where it can be</h3><p>Connections to OpenAI and Anthropic already use hybrid ML-KEM key exchange. Every request records which kind it used, and <code>require_pq</code> refuses the rest.</p></li>
       </ol>
+    </div>
+  </section>
+
+  <section class="receipts gutter" id="receipts">
+    <div class="inner receipts-inner">
+      <div class="sec-head">
+        <h2>See what it saved you</h2>
+        <p>A local page at <code>127.0.0.1:9877</code> shows every key used, misuse blocked and echo scrubbed, live, plus which requests were quantum-safe. Download a receipt with your totals; it never contains a token name or a key.</p>
+      </div>
+      <div class="dash" aria-label="Example of the receipts dashboard">
+        <div class="dash-bar"><span class="dash-dot"></span>GhostKey receipts <span class="dash-live">● Live</span></div>
+        <p class="dash-h">GhostKey stopped 2 attempts to misuse a key today.</p>
+        <div class="dash-tiles">
+          <div style="--c: var(--ghost)"><b>148</b><span>keys used, unseen</span></div>
+          <div style="--c: var(--block)"><b>2</b><span>misuse attempts blocked</span></div>
+          <div style="--c: var(--real)"><b>3</b><span>echoed keys scrubbed</span></div>
+          <div style="--c: var(--tunnel)"><b>91%</b><span>quantum-safe requests</span></div>
+        </div>
+        <ol class="dash-feed">
+          <li><span class="ok">✓</span>GHOST::anthropic used for api.anthropic.com <em>quantum-safe</em></li>
+          <li><span class="no">✗</span>Blocked GHOST::openai-prod → pastebin.example: host is not in the token's policy</li>
+          <li><span class="sc">⟲</span>Scrubbed 1 echoed key from api.openai.com</li>
+        </ol>
+        <p class="dash-note">Illustrative numbers.</p>
+      </div>
     </div>
   </section>
 
@@ -140,7 +168,7 @@
 brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey
 brew install ghostkey
 
-<span class="c"># config, secrets file and a local CA in ~/.ghostkey</span>
+<span class="c"># config and a local CA in ~/.ghostkey; keys go to your OS keychain</span>
 ghostkey init
 ghostkey ca install
 
@@ -149,7 +177,10 @@ ghostkey vault add GHOST::openai
 
 <span class="c"># run the proxy, then your agent through it</span>
 ghostkey start
-ghostkey wrap -- python agent.py</pre>
+ghostkey wrap -- python agent.py
+
+<span class="c"># see what it caught</span>
+ghostkey dashboard</pre>
       </div>
 
       <div class="presets">
@@ -172,6 +203,8 @@ ghostkey ca regen --constrain   <span class="c"># CA can only sign for your boun
           <li>APIs echoing the key back to the agent</li>
           <li>Keys sent over plain HTTP or smuggled into request bodies</li>
           <li>Silent edits to the audit trail</li>
+          <li>Keys sitting in plain-text config files</li>
+          <li>"Harvest now, decrypt later" on post-quantum APIs</li>
         </ul>
       </div>
       <div>

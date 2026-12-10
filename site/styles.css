@@ -135,6 +135,26 @@ section { padding-block: clamp(56px, 8vw, 96px); }
 .steps h3 { font-size: 17px; margin-bottom: 8px; }
 .steps p { color: var(--muted); font-size: 14.5px; }
 
+/* receipts */
+.receipts-inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 36px; align-items: center; }
+@media (max-width: 900px) { .receipts-inner { grid-template-columns: minmax(0, 1fr); } }
+.dash { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px; box-shadow: 0 30px 80px -40px color-mix(in srgb, var(--ghost) 35%, transparent); }
+.dash-bar { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin-bottom: 14px; }
+.dash-dot { width: 10px; height: 10px; border-radius: 3px; background: var(--ghost); }
+.dash-live { margin-left: auto; color: var(--ghost); font-size: 12px; font-weight: 500; }
+.dash-h { font-size: 19px; font-weight: 700; letter-spacing: -.01em; margin-bottom: 14px; }
+.dash-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+.dash-tiles div { border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; min-width: 0; }
+.dash-tiles b { font-size: 26px; color: var(--c); line-height: 1.1; }
+.dash-tiles span { font-size: 12px; color: var(--muted); }
+@media (max-width: 520px) { .dash-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.dash-feed { list-style: none; margin: 0; padding: 0; font-size: 13.5px; }
+.dash-feed li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.dash-feed span { display: inline-block; width: 20px; font-weight: 700; }
+.dash-feed .ok { color: var(--ghost); } .dash-feed .no { color: var(--block); } .dash-feed .sc { color: var(--real); }
+.dash-feed em { font-style: normal; font-family: var(--mono); font-size: 11px; color: var(--tunnel); border: 1px solid color-mix(in srgb, var(--tunnel) 50%, var(--line)); border-radius: 5px; padding: 0 5px; margin-left: 6px; }
+.dash-note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+
 /* fixes */
 .fixes { background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--real) 5%, transparent)); border-block: 1px solid var(--line); }
 .fixes-inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 40px; align-items: start; }

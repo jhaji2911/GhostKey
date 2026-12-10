@@ -177,18 +177,31 @@ func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 	if p.upstreamTLSConf != nil {
 		upConf.InsecureSkipVerify = p.upstreamTLSConf.InsecureSkipVerify //nolint:gosec
 		upConf.RootCAs = p.upstreamTLSConf.RootCAs
+		upConf.CurvePreferences = p.upstreamTLSConf.CurvePreferences
+	}
+	if p.cfg.Proxy.RequirePQ {
+		upConf.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 	}
 	var upstream *tls.Conn
+	kex := ""
 	dial := func() error {
 		if upstream != nil {
 			_ = upstream.Close()
 		}
 		c, err := tls.DialWithDialer(&p.dialer, "tcp", host, upConf)
 		upstream = c
+		if err == nil {
+			kex = c.ConnectionState().CurveID.String()
+		}
 		return err
 	}
 	if err := dial(); err != nil {
 		p.logger.Error("proxy: upstream dial", zap.String("host", host), zap.Error(err))
+		if p.cfg.Proxy.RequirePQ {
+			// Most likely the host can't do post-quantum key exchange. Tell the agent why
+			// instead of dropping the connection.
+			p.refuseAll(agentTLS, host, "the API host does not support post-quantum key exchange and require_pq is on")
+		}
 		return
 	}
 	defer func() { _ = upstream.Close() }()
@@ -212,7 +225,7 @@ func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 		if rwErr != nil {
 			var blocked *BlockedError
 			if errors.As(rwErr, &blocked) {
-				p.block(req, blocked)
+				p.block(req, blocked, kex)
 				if err := blockedResponse(req, blocked).Write(agentTLS); err != nil {
 					return
 				}
@@ -235,13 +248,13 @@ func (p *Proxy) handleCONNECT(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		resp, respEvts := RewriteResponse(resp, p.vault, func(n int) { p.scrubbed(req, host, n) })
+		resp, respEvts := RewriteResponse(resp, p.vault, func(n int) { p.scrubbed(req, host, n, kex) })
 
 		// Audit BEFORE writing the response to the client so the log entry is
 		// durable by the time client.Do() returns (avoids a race in tests and
 		// ensures events are recorded even if the write-back fails).
 		all := append(reqEvts, respEvts...)
-		p.emitAudit(req, host, all)
+		p.emitAudit(req, host, all, kex)
 
 		writeErr := resp.Write(agentTLS)
 		_ = resp.Body.Close()
@@ -300,7 +313,7 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var blocked *BlockedError
 		if errors.As(err, &blocked) {
-			p.block(r, blocked)
+			p.block(r, blocked, "")
 			writeBlocked(w, blocked)
 			return
 		}
@@ -322,8 +335,8 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	rp := &httputil.ReverseProxy{
 		Director: func(*http.Request) {}, // already configured above
 		ModifyResponse: func(resp *http.Response) error {
-			_, respEvts := RewriteResponse(resp, p.vault, func(n int) { p.scrubbed(r, r.Host, n) })
-			p.emitAudit(r, r.Host, append(reqEvts, respEvts...))
+			_, respEvts := RewriteResponse(resp, p.vault, func(n int) { p.scrubbed(r, r.Host, n, "") })
+			p.emitAudit(r, r.Host, append(reqEvts, respEvts...), "")
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, e error) {
@@ -334,8 +347,26 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, rewritten)
 }
 
+// refuseAll answers every request on an agent connection with a 403, for when the
+// upstream can't be reached on the required terms.
+func (p *Proxy) refuseAll(agentTLS *tls.Conn, host, reason string) {
+	r := bufio.NewReader(agentTLS)
+	for {
+		req, err := http.ReadRequest(r)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, req.Body)
+		b := &BlockedError{GhostToken: "(any)", Location: "connection", Host: host, Reason: reason}
+		p.block(req, b, "")
+		if blockedResponse(req, b).Write(agentTLS) != nil {
+			return
+		}
+	}
+}
+
 // block records a refused request.
-func (p *Proxy) block(req *http.Request, b *BlockedError) {
+func (p *Proxy) block(req *http.Request, b *BlockedError, kex string) {
 	p.logger.Warn("proxy: blocked credential use",
 		zap.String("ghost", b.GhostToken), zap.String("host", b.Host),
 		zap.String("location", b.Location), zap.String("reason", b.Reason))
@@ -347,11 +378,12 @@ func (p *Proxy) block(req *http.Request, b *BlockedError) {
 		Path:        req.URL.Path,
 		Locations:   []string{b.Location},
 		Reason:      b.Reason,
+		Kex:         kex,
 	})
 }
 
 // scrubbed records real credentials removed from a response body.
-func (p *Proxy) scrubbed(req *http.Request, host string, n int) {
+func (p *Proxy) scrubbed(req *http.Request, host string, n int, kex string) {
 	p.auditor.Log(audit.Event{
 		EventType: audit.EventScrub,
 		Upstream:  host,
@@ -360,6 +392,7 @@ func (p *Proxy) scrubbed(req *http.Request, host string, n int) {
 		Locations: []string{"resp:body"},
 		Rewrites:  n,
 		Reason:    "real credential echoed by the server was replaced with its ghost token",
+		Kex:       kex,
 	})
 }
 
@@ -394,7 +427,7 @@ func writeBlocked(w http.ResponseWriter, b *BlockedError) {
 }
 
 // emitAudit logs an interception event with ghost tokens (never real tokens).
-func (p *Proxy) emitAudit(req *http.Request, upstream string, rewrites []RewriteEvent) {
+func (p *Proxy) emitAudit(req *http.Request, upstream string, rewrites []RewriteEvent, kex string) {
 	ghosts := make([]string, 0, len(rewrites))
 	locs := make([]string, 0, len(rewrites))
 	seen := make(map[string]bool, len(rewrites))
@@ -413,6 +446,7 @@ func (p *Proxy) emitAudit(req *http.Request, upstream string, rewrites []Rewrite
 		Path:        req.URL.Path,
 		Locations:   locs,
 		Rewrites:    len(rewrites),
+		Kex:         kex,
 	})
 }
 

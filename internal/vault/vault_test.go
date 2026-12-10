@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/jhaji2911/ghostkey/internal/keystore"
 	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
@@ -167,5 +168,27 @@ func TestFileVaultRejectsBadPolicy(t *testing.T) {
 	_ = os.WriteFile(path, []byte(data), 0600)
 	if _, err := NewFileVault(path, false, zap.NewNop()); err == nil {
 		t.Fatal("a URL in hosts should be rejected")
+	}
+}
+
+func TestFileVaultResolvesKeychainRefs(t *testing.T) {
+	path := t.TempDir() + "/secrets.yaml"
+	data := "mappings:\n  GHOST::openai: \"keychain:\"\n  GHOST::legacy: plain-text-value\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := keystore.Memory{"GHOST::openai": "sk-proj-from-keychain"}
+	fv, err := NewFileVaultWithStore(path, false, zap.NewNop(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real, _ := fv.Resolve("GHOST::openai"); real != "sk-proj-from-keychain" {
+		t.Fatalf("got %q", real)
+	}
+	if in, plain := fv.StoredSecurely(); in != 1 || plain != 1 {
+		t.Fatalf("got %d in store, %d plain", in, plain)
+	}
+	if _, err := NewFileVault(path, false, zap.NewNop()); err == nil {
+		t.Fatal("a keychain ref without a store must fail loudly, not resolve to nothing")
 	}
 }

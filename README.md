@@ -30,12 +30,14 @@ brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey
 brew install ghostkey
 # or: go install github.com/jhaji2911/ghostkey/cmd/ghostkey@latest
 
-ghostkey init                       # config, secrets file and local CA in ~/.ghostkey
+ghostkey init                       # config, local CA; keys will live in your OS keychain
 ghostkey ca install                 # trust the local CA (one time)
 ghostkey vault add GHOST::openai    # hidden prompt for the real key; bound to api.openai.com
-ghostkey start                      # in another terminal
+ghostkey start                      # in another terminal; receipts at http://127.0.0.1:9877
 ghostkey wrap -- python agent.py    # runs the agent with OPENAI_API_KEY=GHOST::openai
 ```
+
+Already using GhostKey with keys in `secrets.yaml`? `ghostkey vault migrate` moves them into the keychain.
 
 Tokens named after a known provider are bound to that provider's hosts automatically. For anything else, say where it may go:
 
@@ -60,7 +62,37 @@ ghostkey policy                     # shows where every token may be redeemed
 2. **Bound to hosts.** Every token has a policy: the hosts it may be sent to, the parts of a request it may appear in (header by default), and HTTPS only. A token with no policy is never injected. GhostKey fails closed.
 3. **Only bound hosts are decrypted.** GhostKey intercepts TLS only for hosts some token is bound to. All other traffic passes through as an untouched tunnel, so GhostKey never sees it and certificate-pinned apps keep working.
 4. **Responses are scrubbed.** If a server echoes the real key back (some APIs do, in error messages), GhostKey replaces it with the ghost token before the agent reads it. This works on streamed responses too, without buffering them.
-5. **Hash-chained audit log.** Every injection, block and scrub is written to NDJSON. Each line carries a SHA-256 of itself and of the line before, so `ghostkey audit verify` detects edited, deleted or reordered lines. Real values never appear in the log.
+5. **Keys live in the OS keychain.** The macOS Keychain or the Linux Secret Service holds the real values; `secrets.yaml` keeps only ghost names and policies. Secrets go to the OS tools on stdin, never as command-line arguments.
+6. **Hash-chained audit log.** Every injection, block and scrub is written to NDJSON. Each line carries a SHA-256 of itself and of the line before, so `ghostkey audit verify` detects edited, deleted or reordered lines. Real values never appear in the log.
+
+---
+
+## Receipts dashboard
+
+`ghostkey start` serves a local page at **http://127.0.0.1:9877** (`ghostkey dashboard` opens it):
+
+- what was injected, blocked and scrubbed, today, this week or all time
+- a live feed of every event as it happens
+- which API requests used post-quantum key exchange
+- whether the audit chain is intact, keys are in the keychain, and the CA is constrained
+- a shareable receipt image with totals only: no token names, hosts or keys
+
+It reads only the audit log, binds to localhost, and refuses requests whose Host header isn't a loopback name, so a web page can't reach it through DNS rebinding.
+
+---
+
+## Post-quantum TLS
+
+GhostKey's upstream connections use hybrid post-quantum key exchange (X25519MLKEM768, from NIST's ML-KEM) wherever the API supports it. On 10 December 2026, that was api.openai.com, api.anthropic.com and Cloudflare-fronted APIs; api.github.com still negotiated classical X25519. Every audit event records the key exchange that was used, and the dashboard shows the share.
+
+This defends against "harvest now, decrypt later": traffic recorded today can't be decrypted by a future quantum computer. To refuse classical key exchange outright:
+
+```yaml
+proxy:
+  require_pq: true   # API hosts without ML-KEM get a 403 with the reason, and it's logged
+```
+
+The local CA still signs with RSA. Certificate signatures only matter while a connection is live, and TLS clients don't accept post-quantum certificates yet.
 
 ---
 
@@ -141,15 +173,21 @@ The new CA carries critical X.509 name constraints, which browsers and TLS libra
 proxy:
   listen_addr: "127.0.0.1:9876"
   inspect_all: false      # true: decrypt every host and block stray ghost tokens
+  require_pq: false       # true: only send keys over post-quantum TLS
 
 vault:
   backend: file           # "file" or "env"
   file_path: "./secrets.yaml"
   watch_file: true        # hot-reload credentials and policies on change
+  store: keychain         # keychain: real keys in the OS store; file: plain text
 
 audit:
   enabled: true
   file_path: "./ghostkey-audit.ndjson"
+
+dashboard:
+  enabled: true
+  listen_addr: "127.0.0.1:9877"
 ```
 
 ---
@@ -162,6 +200,8 @@ ghostkey start [-c config] [--listen addr] [-v]       Start the proxy
 ghostkey wrap [--port 9876] -- <cmd> [args...]        Run a command with proxy and ghost env vars set
 ghostkey vault add <GHOST::name> [--host h] [--in p]  Add a credential and where it may be sent
 ghostkey vault list | revoke <GHOST::name>            List or remove credentials (real values never shown)
+ghostkey vault migrate                                Move plain-text keys from secrets.yaml into the OS keychain
+ghostkey dashboard [--no-open]                        Open the local receipts page
 ghostkey policy                                       Show where each token may be redeemed
 ghostkey audit tail | stats                           Stream or summarise the audit log
 ghostkey audit verify [file]                          Check the audit log's hash chain
@@ -183,11 +223,11 @@ ghostkey version
 - **Key exfiltration through the proxy.** A token is never redeemed for an unbound host, in a disallowed part of a request, or over plain HTTP.
 - **Echoed credentials.** Keys reflected back by a server are scrubbed before the agent reads them.
 - **Log and context leakage.** Agent logs, traces and model context only ever contain placeholders.
-- **Accidental commits.** Code and config hold ghost tokens; real values live in `secrets.yaml` (`ghostkey scan` finds and migrates existing ones).
+- **Accidental commits and backups.** Code and config hold ghost tokens; real values live in the OS keychain, so `secrets.yaml` is safe to back up (`ghostkey scan` finds keys left in your files).
 
 **GhostKey does not protect against:**
 
-- Someone with OS-level access to the GhostKey process or `~/.ghostkey` (they can read the real keys).
+- Someone with OS-level access to the GhostKey process, or able to unlock your keychain (they can read the real keys).
 - A compromised GhostKey binary.
 - An agent that misuses a key *at its own provider*: GhostKey decides where a key may go, not what it may do there. Use scoped, least-privilege keys.
 - An agent that bypasses the proxy by ignoring `HTTPS_PROXY`. Run untrusted agents in a sandbox whose only route out is GhostKey.
@@ -201,7 +241,7 @@ ghostkey version
 - **Request bodies over 10 MB** are not scanned for ghost tokens.
 - **Response encodings.** GhostKey asks upstream for uncompressed responses and handles gzip. Other encodings are passed through unscrubbed.
 - **Truncation.** The hash chain detects edits, deletions and reordering, but not the end of the file being cut off. Keep the last hash (`ghostkey audit verify` prints it) somewhere else if that matters.
-- **Backends.** `file` and `env` only.
+- **Backends.** `file` (with keychain or plain-text storage) and `env`. Windows has no keychain support yet.
 
 ---
 
@@ -214,6 +254,8 @@ ghostkey version
 | Echoed keys hidden from the agent | No | No | Varies | Yes, streaming |
 | Non-API traffic decrypted | No | Yes | Usually | No: tunneled |
 | Tamper-evident audit | No | No | Rarely | Yes: hash chain |
+| Keys at rest | Env/files | n/a | Usually a file | OS keychain |
+| Post-quantum TLS, reported per request | No | No | No | Yes |
 
 ---
 
@@ -233,8 +275,12 @@ New:
 - Only bound hosts are decrypted; everything else is an opaque tunnel. `proxy.inspect_all` to decrypt and police everything.
 - Streaming response scrubbing that catches keys split across chunks without buffering server-sent events.
 - `ghostkey policy`, `ghostkey audit verify`, `ghostkey vault add --host/--in/--allow-http`, `ghostkey ca regen --constrain`.
-- `ghostkey doctor` reports unbound tokens and the audit chain's state.
+- Real keys stored in the macOS Keychain / Linux Secret Service by default; `ghostkey vault migrate` moves existing plain-text keys.
+- Receipts dashboard at http://127.0.0.1:9877: totals, live feed, integrity checks, shareable receipt image.
+- Post-quantum: every audit event records the TLS key exchange; `proxy.require_pq` refuses classical-only hosts.
+- `ghostkey doctor` reports unbound tokens, plain-text keys and the audit chain's state.
 - Fixed: bytes read ahead from an upstream connection were dropped between keep-alive requests.
+- Fixed: piped input to `vault add` lost the confirmation line, so scripted adds always failed.
 
 ### v0.1.4
 

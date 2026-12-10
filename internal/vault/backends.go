@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 
+	"github.com/jhaji2911/ghostkey/internal/keystore"
 	"github.com/jhaji2911/ghostkey/internal/policy"
 )
 
@@ -30,15 +31,26 @@ type FileVault struct {
 	logger   *zap.Logger
 	watcher  *fsnotify.Watcher
 	done     chan struct{}
+	store    keystore.Store // resolves "keychain:" values; nil if none are used
+	inStore  int            // how many credentials live in the OS store
+	refs     map[string]bool
 }
 
 // NewFileVault creates a FileVault that reads from the given YAML file.
 // If watch is true, the file is monitored for changes and auto-reloaded.
 func NewFileVault(path string, watch bool, logger *zap.Logger) (*FileVault, error) {
+	return NewFileVaultWithStore(path, watch, logger, nil)
+}
+
+// NewFileVaultWithStore is NewFileVault with an OS secret store for values written
+// as "keychain:" in the secrets file. Only the ghost names and policies stay in the
+// file; the real credentials stay in the store.
+func NewFileVaultWithStore(path string, watch bool, logger *zap.Logger, store keystore.Store) (*FileVault, error) {
 	fv := &FileVault{
 		path:   path,
 		logger: logger,
 		done:   make(chan struct{}),
+		store:  store,
 	}
 	if err := fv.reload(); err != nil {
 		return nil, fmt.Errorf("vault: file backend: initial load: %w", err)
@@ -71,6 +83,23 @@ func (f *FileVault) reload() error {
 	if sf.Mappings == nil {
 		sf.Mappings = make(map[string]string)
 	}
+	inStore := 0
+	refs := map[string]bool{}
+	for ghost, val := range sf.Mappings {
+		if !keystore.IsRef(val) {
+			continue
+		}
+		refs[ghost] = true
+		if f.store == nil {
+			return fmt.Errorf("vault: %s is stored in the OS keychain but no keychain is available", ghost)
+		}
+		real, err := f.store.Get(ghost)
+		if err != nil {
+			return fmt.Errorf("vault: %s: %w", ghost, err)
+		}
+		sf.Mappings[ghost] = real
+		inStore++
+	}
 	for ghost, p := range sf.Policies {
 		if err := p.Validate(); err != nil {
 			return fmt.Errorf("vault: %q in %q: %w", ghost, f.path, err)
@@ -81,6 +110,8 @@ func (f *FileVault) reload() error {
 	}
 	f.mu.Lock()
 	f.mappings = sf.Mappings
+	f.inStore = inStore
+	f.refs = refs
 	f.mu.Unlock()
 	f.replacePolicies(sf.Policies)
 	f.logger.Info("vault: credentials loaded",
@@ -115,6 +146,21 @@ func (f *FileVault) watchLoop() {
 			return
 		}
 	}
+}
+
+// StoredSecurely reports how many credentials come from the OS secret store and how
+// many sit in the secrets file as plain text.
+func (f *FileVault) StoredSecurely() (inStore, plain int) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.inStore, len(f.mappings) - f.inStore
+}
+
+// InStore reports whether ghost's real value lives in the OS secret store.
+func (f *FileVault) InStore(ghost string) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.refs[ghost]
 }
 
 // Close stops the file watcher goroutine.

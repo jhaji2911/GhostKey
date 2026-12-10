@@ -5,16 +5,23 @@ proxy:
   # Only hosts a token is bound to are decrypted; everything else is tunneled.
   # true: decrypt every host, and block and log any ghost token sent to the wrong one.
   inspect_all: false
+  # true: only send credentials over post-quantum TLS (X25519MLKEM768).
+  require_pq: false
 
 vault:
   backend: file               # "file" or "env"
   file_path: "./secrets.yaml" # for "file" backend
   watch_file: true            # hot-reload credentials and policies on change
+  store: keychain             # keychain: real keys in the OS store; file: plain text in secrets.yaml
 
 audit:
   enabled: true
   file_path: "./ghostkey-audit.ndjson"   # hash-chained; check with: ghostkey audit verify
   format: json
+
+dashboard:
+  enabled: true
+  listen_addr: "127.0.0.1:9877"   # receipts page; localhost only
 
 ca:
   cert_file: ""   # leave empty to auto-generate at ~/.ghostkey/ca.crt

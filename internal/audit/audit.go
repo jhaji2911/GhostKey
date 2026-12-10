@@ -46,6 +46,7 @@ type Event struct {
 	AgentPID    int       `json:"agent_pid,omitempty"`
 	Rewrites    int       `json:"rewrites"` // count of substitutions made
 	Reason      string    `json:"reason,omitempty"`
+	Kex         string    `json:"kex,omitempty"`  // TLS key exchange with the upstream, e.g. X25519MLKEM768
 	Prev        string    `json:"prev,omitempty"` // hash of the previous event
 	Hash        string    `json:"hash,omitempty"` // must stay last: see Verify
 }
