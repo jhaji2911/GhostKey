@@ -16,7 +16,7 @@ import (
 func printStatus(w io.Writer, cfgFile string) error {
 	paint := painter(colorOK(os.Stdout))
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
-	row := func(label, value string) { p("  %-12s %s\n", paint("2", label), value) }
+	row := func(label, value string) { p("  %s %s\n", paint("2", fmt.Sprintf("%-12s", label)), value) } // pad before coloring
 
 	p("\n  %s %s\n\n", paint("1", "GhostKey"), paint("2", Version))
 	cfg, err := config.Load(cfgFile)

@@ -204,7 +204,11 @@ func protectFolder(out io.Writer, kv *keyVault, yes bool) error {
 		}
 		do := yes
 		if !yes && term.IsTerminal(int(syscall.Stdin)) {
-			_, _ = fmt.Fprintf(out, "  %s holds %d real key%s the agent could read. Swap them for ghost tokens? [Y/n] ", where, fixable, plural(fixable))
+			them := "them"
+			if fixable == 1 {
+				them = "it"
+			}
+			_, _ = fmt.Fprintf(out, "  %s holds %s the agent could read. Swap %s for a ghost token? [Y/n] ", where, count(fixable, "real key"), them)
 			answer, _ := stdin.ReadString('\n')
 			answer = strings.TrimSpace(strings.ToLower(answer))
 			do = answer == "" || answer == "y" || answer == "yes"
@@ -215,7 +219,7 @@ func protectFolder(out io.Writer, kv *keyVault, yes bool) error {
 				return err
 			}
 			r.Findings = remaining(r.Findings, fixed)
-			_, _ = fmt.Fprintf(out, "  ✓ Swapped %d key%s in %s for ghost tokens\n", len(fixed), plural(len(fixed)), where)
+			_, _ = fmt.Fprintf(out, "  ✓ Swapped %s in %s for ghost tokens\n", count(len(fixed), "key"), where)
 		} else {
 			_, _ = fmt.Fprintf(out, "  ! %d real key%s in %s stay readable by the agent (ghostkey run --yes swaps them)\n", fixable, plural(fixable), where)
 		}

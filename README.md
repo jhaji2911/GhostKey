@@ -35,6 +35,8 @@ brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey && brew instal
 ghostkey run -- claude              # or: python agent.py, npm run dev, aider, ...
 ```
 
+![ghostkey run: the agent gets GHOST::openai, OpenAI receives the real key](docs/media/ghostkey-run.gif)
+
 That's the whole setup. On first use GhostKey creates `~/.ghostkey` and a local CA. Then, every time it starts an agent, it:
 
 1. **Takes the keys out of the agent's environment.** API keys it recognizes (OpenAI, Anthropic, GitHub, Stripe, Hugging Face) move into the OS keychain, and the agent gets `OPENAI_API_KEY=GHOST::openai` instead.
@@ -88,6 +90,8 @@ Install it from the release zip with **Load unpacked**; details, detectors and l
 ## Dashboard
 
 `ghostkey dashboard` opens **http://127.0.0.1:9877** (the proxy serves it too):
+
+![The dashboard while agents make requests: per-key uses, a blocked attempt, a key that can't be swapped](docs/media/dashboard.gif)
 
 - **Keys:** every ghost token, the variable it stands in for, the hosts it may be sent to, where the real value is stored, how often it was used and blocked, whether its traffic used post-quantum TLS, and when it was last used
 - **Exposed in files:** real keys the last check found in the folder an agent works in, masked, with the fix for each
