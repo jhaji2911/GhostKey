@@ -192,3 +192,38 @@ func TestFileVaultResolvesKeychainRefs(t *testing.T) {
 		t.Fatal("a keychain ref without a store must fail loudly, not resolve to nothing")
 	}
 }
+
+// GhostKey writes secrets.yaml by renaming a temp file over it. The reload must
+// survive that, again and again.
+func TestFileVaultHotReloadAfterAtomicRenames(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secrets.yaml")
+	if err := os.WriteFile(path, []byte("mappings: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fv, err := NewFileVault(path, true, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fv.Close()
+
+	for _, v := range []string{"one", "two", "three"} {
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, []byte("mappings:\n  \"GHOST::key\": \""+v+"\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			if got, _ := fv.Resolve("GHOST::key"); got == v {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("after rename %q: reload never happened", v)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}

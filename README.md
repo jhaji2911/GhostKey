@@ -29,24 +29,33 @@ Still to do: a HashiCorp Vault backend, HTTP/2 and WebSocket interception, and a
 ## Quick start
 
 ```bash
-brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey
-brew install ghostkey
+brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey && brew install ghostkey
 # or: go install github.com/jhaji2911/ghostkey/cmd/ghostkey@latest
 
-ghostkey init                       # config, local CA; keys will live in your OS keychain
-ghostkey ca install                 # trust the local CA (one time)
-ghostkey vault add GHOST::openai    # hidden prompt for the real key; bound to api.openai.com
-ghostkey start                      # in another terminal; receipts at http://127.0.0.1:9877
-ghostkey wrap -- python agent.py    # runs the agent with OPENAI_API_KEY=GHOST::openai
+ghostkey run -- claude              # or: python agent.py, npm run dev, aider, ...
 ```
 
-Already using GhostKey with keys in `secrets.yaml`? `ghostkey vault migrate` moves them into the keychain.
+![ghostkey run: the agent gets GHOST::openai, OpenAI receives the real key](docs/media/ghostkey-run.gif)
 
-Tokens named after a known provider are bound to that provider's hosts automatically. For anything else, say where it may go:
+That's the whole setup. On first use GhostKey creates `~/.ghostkey` and a local CA. Then, every time it starts an agent, it:
+
+1. **Takes the keys out of the agent's environment.** API keys it recognizes (OpenAI, Anthropic, GitHub, Stripe, Hugging Face) move into the OS keychain, and the agent gets `OPENAI_API_KEY=GHOST::openai` instead.
+2. **Takes them out of the folder.** It finds keys in `.env` and other files the agent could read and offers to swap them for ghost tokens (`--yes` skips the question). The real key is stored before the file changes.
+3. **Starts the proxy** for as long as the agent runs, unless one is already running (`ghostkey service install` keeps one up).
+4. **Makes the agent trust GhostKey's certificate** through environment variables (OpenSSL, Python, curl, git, pip, Node), with no system-wide install and no sudo. Only programs that read the OS trust store directly, such as Go binaries on macOS, need `ghostkey ca install`.
+
+```bash
+ghostkey                            # status: keys, proxy, and whether this folder exposes any
+ghostkey dashboard                  # where each key was used, what was blocked
+ghostkey scan                       # find keys in a folder without starting anything
+```
+
+GhostKey won't swap a key it can't stand in for. AWS keys sign requests locally and never cross the network, and a Google API key could be for any Google API. `ghostkey scan` lists them with what to do instead.
+
+For a key GhostKey doesn't recognize, say where it may go:
 
 ```bash
 ghostkey vault add GHOST::billing --host api.billing.example.com
-ghostkey policy                     # shows where every token may be redeemed
 ```
 
 ---
@@ -78,17 +87,18 @@ Install it from the release zip with **Load unpacked**; details, detectors and l
 
 ---
 
-## Receipts dashboard
+## Dashboard
 
-`ghostkey start` serves a local page at **http://127.0.0.1:9877** (`ghostkey dashboard` opens it):
+`ghostkey dashboard` opens **http://127.0.0.1:9877** (the proxy serves it too):
 
-- what was injected, blocked and scrubbed, today, this week or all time
-- a live feed of every event as it happens
-- which API requests used post-quantum key exchange
-- whether the audit chain is intact, keys are in the keychain, and the CA is constrained
-- a shareable receipt image with totals only: no token names, hosts or keys
+![The dashboard while agents make requests: per-key uses, a blocked attempt, a key that can't be swapped](docs/media/dashboard.gif)
 
-It reads only the audit log, binds to localhost, and refuses requests whose Host header isn't a loopback name, so a web page can't reach it through DNS rebinding.
+- **Keys:** every ghost token, the variable it stands in for, the hosts it may be sent to, where the real value is stored, how often it was used and blocked, whether its traffic used post-quantum TLS, and when it was last used
+- **Exposed in files:** real keys the last check found in the folder an agent works in, masked, with the fix for each
+- **Activity:** every injection, block and scrub as it happens, filterable to blocks
+- **Checks:** audit hash chain intact, keys in the keychain rather than plain text, CA constrained to your API hosts
+
+It reads only the audit log and the scan report, neither of which contains a real value. It binds to localhost and refuses requests whose Host header isn't a loopback name, so a web page can't reach it through DNS rebinding.
 
 ---
 
@@ -206,19 +216,20 @@ dashboard:
 ## CLI reference
 
 ```
-ghostkey init [--force]                               Bootstrap config, secrets and CA in ~/.ghostkey
-ghostkey start [-c config] [--listen addr] [-v]       Start the proxy
-ghostkey wrap [--port 9876] -- <cmd> [args...]        Run a command with proxy and ghost env vars set
+ghostkey run [--yes] [--no-files] -- <cmd> [args...]  Run an agent with ghost tokens (sets up on first use; alias: wrap)
+ghostkey                                              Status: keys, proxy, keys exposed in this folder
+ghostkey scan [path] [--fix] [--check] [--json]       Find real keys an agent could read
+ghostkey init [--force]                               Set up ~/.ghostkey without running anything
+ghostkey start [-c config] [--listen addr] [-v]       Run the proxy on its own
 ghostkey vault add <GHOST::name> [--host h] [--in p]  Add a credential and where it may be sent
 ghostkey vault list | revoke <GHOST::name>            List or remove credentials (real values never shown)
 ghostkey vault migrate                                Move plain-text keys from secrets.yaml into the OS keychain
-ghostkey dashboard [--no-open]                        Open the local receipts page
+ghostkey dashboard [--no-open]                        Open the dashboard
 ghostkey policy                                       Show where each token may be redeemed
 ghostkey audit tail | stats                           Stream or summarise the audit log
 ghostkey audit verify [file]                          Check the audit log's hash chain
 ghostkey ca install | uninstall | show                Manage trust of the local CA
 ghostkey ca regen [--constrain]                       New CA, optionally limited to bound hosts
-ghostkey scan [path]                                  Find real credentials in files and offer to replace them
 ghostkey service install | uninstall | status | logs  Run as a login service (launchd / systemd --user)
 ghostkey doctor | check                               Health checks: CA, trust, proxy, policies, audit chain
 ghostkey version
@@ -274,6 +285,10 @@ ghostkey version
 
 ### Unreleased
 
+- **`ghostkey run -- <agent>` is the whole setup.** It sets GhostKey up on first use and moves recognized keys from the agent's environment and folder into the keychain. It starts the proxy for the agent's lifetime and makes the agent trust GhostKey's CA through environment variables, with no system-wide install. `wrap` is now an alias of `run`; its `--port` and `--auto-env` flags are gone (the port comes from the config, and ghost variables are always set).
+- **`ghostkey` with no arguments** shows status. Help groups the everyday commands first. The ASCII banner is gone.
+- **Dashboard** redesigned around your keys: per-key uses, blocks, post-quantum share and last use; keys exposed in files; filterable activity; checks. The receipt image is gone.
+- **`ghostkey scan`** no longer prints the matched line, which held the real key. `--fix` stores each key before replacing it, instead of deleting it from the file. Keys GhostKey can't stand in for (AWS, Google, Slack) are reported but left alone, and private keys are reported too. `--check` exits 1 for CI and git hooks.
 - **Chat guard extension** for ChatGPT, Claude and Gemini: reversible placeholders for Aadhaar, PAN, GSTIN, IFSC, UPI, cards, IBAN, SSN, email, phone and API keys; restored values hidden from page scripts.
 - **`detect/`**: the Rust detection engine, built as WebAssembly for the extension.
 - Release zips now include `ghostkey-chat-extension.zip`.

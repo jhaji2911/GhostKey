@@ -31,21 +31,21 @@ Works with any framework: LangChain, LangGraph, CrewAI, AutoGen, plain `openai` 
 3. Run your agent:
 
    ```bash
-   ghostkey wrap -- python agent.py
+   ghostkey run -- python agent.py
 
    # With uv:
-   ghostkey wrap -- uv run python agent.py
+   ghostkey run -- uv run python agent.py
 
    # With poetry:
-   ghostkey wrap -- poetry run python agent.py
+   ghostkey run -- poetry run python agent.py
 
    # With venv:
-   ghostkey wrap -- .venv/bin/python agent.py
+   ghostkey run -- .venv/bin/python agent.py
    ```
 
 ## How It Works
 
-`ghostkey wrap` sets `HTTPS_PROXY` and `HTTP_PROXY` only for the subprocess.
+`ghostkey run` sets `HTTPS_PROXY` and `HTTP_PROXY` only for the subprocess.
 The Python `openai` and `anthropic` SDKs both respect these standard proxy
 environment variables, so no code changes are needed.
 
@@ -71,14 +71,14 @@ response = llm.invoke("What is 2+2?")
 Run with:
 
 ```bash
-ghostkey wrap -- python langchain_agent.py
+ghostkey run -- python langchain_agent.py
 ```
 
 ## Verifying No Credential Leakage
 
 ```bash
 # Run your agent
-ghostkey wrap -- python agent.py
+ghostkey run -- python agent.py
 
 # Check that no real keys appeared in the audit log
 ghostkey audit tail | grep -v "GHOST::"
