@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GhostKey</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <img src="icons/32.png" width="22" height="22" alt="">
+  <strong>GhostKey</strong>
+  <span class="site" id="site">Not a chat site</span>
+</header>
+
+<section id="unsupported" hidden>
+  <p>GhostKey works on ChatGPT, Claude and Gemini. Open one of them to see what it masked.</p>
+</section>
+
+<section id="main" hidden>
+  <label class="switch"><input type="checkbox" id="enabled"><span>Protect this site</span></label>
+  <div class="tiles">
+    <div><b id="masked">0</b><span>values masked</span></div>
+    <div><b id="restored">0</b><span>shown back to you</span></div>
+  </div>
+  <h2>Recently masked</h2>
+  <ul id="recent"><li class="muted">Nothing yet. Paste or type a phone number, PAN, card or API key into the chat.</li></ul>
+  <button type="button" id="forget">Forget this session's mappings</button>
+  <p class="fine">Real values stay in this browser until it closes. The chat only ever receives placeholders like <code>[PAN_1]</code>.</p>
+</section>
+
+<script src="popup.js" type="module"></script>
+</body>
+</html>
