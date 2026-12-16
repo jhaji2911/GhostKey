@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>GhostKey receipts</title>
+<title>GhostKey</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0f'/%3E%3Cpath d='M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z' fill='%237cf5c8'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -12,9 +12,9 @@
 <header class="bar">
   <div class="brand">
     <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z" fill="currentColor"/><circle cx="13" cy="14" r="1.6" class="eye"/><circle cx="19" cy="14" r="1.6" class="eye"/></svg>
-    <span>GhostKey <span class="muted">receipts</span></span>
+    <span>GhostKey</span>
   </div>
-  <div class="status" id="status"><span class="pulse"></span><span id="status-text">Connecting…</span></div>
+  <div class="status" id="status" role="status"><span class="dot"></span><span id="status-text">Connecting…</span></div>
   <div class="periods" role="group" aria-label="Period">
     <button type="button" data-period="today" aria-pressed="true">Today</button>
     <button type="button" data-period="week" aria-pressed="false">7 days</button>
@@ -23,47 +23,51 @@
 </header>
 
 <main>
-  <section class="hero">
-    <h1 id="headline">Your agents haven't touched a real key.</h1>
-    <p class="muted" id="subline">Everything below comes from your local, hash-chained audit log. Nothing leaves this machine.</p>
-  </section>
-
   <section class="tiles" aria-label="Totals">
-    <article class="tile ghost"><span class="v" id="t-inject">0</span><span class="k">keys used without the agent seeing them</span></article>
-    <article class="tile block"><span class="v" id="t-block">0</span><span class="k">attempts to send a key where it doesn't belong</span></article>
-    <article class="tile scrub"><span class="v" id="t-scrub">0</span><span class="k">real keys scrubbed from responses</span></article>
-    <article class="tile pq"><span class="v" id="t-pq">–</span><span class="k" id="t-pq-k">of API requests were quantum-safe</span></article>
+    <article class="tile"><span class="k">Protected keys</span><span class="v" id="t-keys">–</span><span class="s" id="t-keys-s"></span></article>
+    <article class="tile"><span class="k">Key uses</span><span class="v" id="t-uses">–</span><span class="s" id="t-uses-s"></span></article>
+    <article class="tile"><span class="k">Blocked</span><span class="v" id="t-block">–</span><span class="s" id="t-block-s"></span></article>
+    <article class="tile"><span class="k">Quantum-safe</span><span class="v" id="t-pq">–</span><span class="s" id="t-pq-s"></span></article>
   </section>
 
-  <div class="grid">
-    <section class="panel feed-panel">
-      <div class="panel-head"><h2>Live</h2><span class="muted small" id="feed-note">Newest first</span></div>
-      <ol class="feed" id="feed"></ol>
-    </section>
-
-    <div class="side">
-      <section class="panel">
-        <div class="panel-head"><h2>Integrity</h2></div>
-        <ul class="checks" id="checks"></ul>
-      </section>
-      <section class="panel">
-        <div class="panel-head"><h2>Receipt</h2></div>
-        <p class="muted small">A shareable card with your totals. It shows counts only: no token names, hosts or keys.</p>
-        <canvas id="card" width="1200" height="630" aria-label="Receipt preview"></canvas>
-        <button class="btn" type="button" id="download">Download receipt (PNG)</button>
-      </section>
+  <section class="panel" aria-labelledby="keys-h">
+    <div class="panel-head">
+      <h2 id="keys-h">Keys</h2>
+      <span class="muted small">The agent only ever sees the ghost token. Real values never reach this page.</span>
     </div>
-  </div>
-
-  <section class="panel">
-    <div class="panel-head"><h2>Tokens</h2><span class="muted small">Where each key may be used. Real values are never shown here.</span></div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Ghost token</th><th>Allowed hosts</th><th>Stored in</th><th>Used</th><th>Blocked</th></tr></thead>
+        <thead><tr><th>Ghost token</th><th>May be sent to</th><th>Stored in</th><th class="num">Uses</th><th class="num">Blocked</th><th>Connection</th><th>Last used</th></tr></thead>
         <tbody id="tokens"></tbody>
       </table>
     </div>
   </section>
+
+  <section class="panel" aria-labelledby="exposed-h">
+    <div class="panel-head">
+      <h2 id="exposed-h">Exposed in files</h2>
+      <span class="muted small" id="scan-note"></span>
+    </div>
+    <div id="exposed"></div>
+  </section>
+
+  <div class="grid">
+    <section class="panel" aria-labelledby="feed-h">
+      <div class="panel-head">
+        <h2 id="feed-h">Activity</h2>
+        <div class="filters" role="group" aria-label="Show">
+          <button type="button" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-filter="blocked" aria-pressed="false">Blocked</button>
+        </div>
+      </div>
+      <ol class="feed" id="feed"></ol>
+    </section>
+
+    <section class="panel" aria-labelledby="checks-h">
+      <div class="panel-head"><h2 id="checks-h">Checks</h2></div>
+      <ul class="checks" id="checks"></ul>
+    </section>
+  </div>
 </main>
 
 <footer class="muted small" id="foot"></footer>

@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
-	"hash/fnv"
 	"net"
 	"os"
 	"os/exec"
@@ -44,80 +43,59 @@ func main() {
 	}
 }
 
+const (
+	groupMain = "main"
+	groupMore = "more"
+)
+
 func rootCmd() *cobra.Command {
+	var cfgFile string
 	root := &cobra.Command{
-		Use:              "ghostkey",
-		Short:            "Credential firewall for AI agents",
-		Long:             "GhostKey ensures AI agents never possess real credentials.\nAgents send the ghost. Servers get the key.",
+		Use:   "ghostkey",
+		Short: "Keep real API keys out of AI agents",
+		Long: `GhostKey keeps real API keys out of AI agents. The agent gets ghost tokens;
+a local proxy swaps in the real key on the way out, only for that key's own API
+host, over post-quantum TLS where the API supports it.
+
+  ghostkey run -- claude     run an agent (sets everything up on first use)
+  ghostkey                   status
+  ghostkey dashboard         what was used, blocked and exposed`,
+		Args:             cobra.NoArgs,
 		TraverseChildren: true,
-		PersistentPreRun: func(cmd *cobra.Command, args []string) {
-			printIntro(cmd.CommandPath())
-		},
-		Run: func(cmd *cobra.Command, args []string) {
-			_ = cmd.Help()
+		SilenceUsage:     true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return printStatus(os.Stdout, cfgFile)
 		},
 	}
+	root.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file")
+	root.AddGroup(
+		&cobra.Group{ID: groupMain, Title: "Everyday:"},
+		&cobra.Group{ID: groupMore, Title: "Setup and advanced:"},
+	)
 	root.AddCommand(
+		runCmd(),
+		scanCmd(),
+		dashboardCmd(),
 		initCmd(),
 		startCmd(),
-		wrapCmd(),
+		stopCmd(),
 		caCmd(),
 		vaultCmd(),
 		policyCmd(),
-		dashboardCmd(),
 		auditCmd(),
 		doctorCmd(),
-		scanCmd(),
 		serviceCmd(),
 		checkCmd(),
 		versionCmd(),
 	)
-	return root
-}
-
-type introFlavor struct {
-	Label string
-}
-
-var introFlavors = []introFlavor{
-	{Label: "Specter"},
-	{Label: "Phantom"},
-	{Label: "Poltergeist"},
-	{Label: "Wisp"},
-	{Label: "Mist"},
-}
-
-func printIntro(commandPath string) {
-	ghost := `
-   ▄▄▄▄▄▄▄
-  █████████
-  ██▀███▀██
-  █████████
-  ▀█▀ ▀ ▀█▀
-`
-	flavor := introFlavorFor(commandPath)
-	fmt.Printf("\033[36m%s\033[0m", ghost)
-	fmt.Printf("  \033[1;36mGhostKey\033[0m %s\n", Version)
-	fmt.Printf("  %s mode: %s\n", flavor.Label, commandPath)
-	fmt.Println("  Credential firewall for AI agents.")
-	fmt.Println()
-}
-
-func introFlavorFor(commandPath string) introFlavor {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(commandPath))
-	switch h.Sum32() % 5 {
-	case 0:
-		return introFlavors[0]
-	case 1:
-		return introFlavors[1]
-	case 2:
-		return introFlavors[2]
-	case 3:
-		return introFlavors[3]
-	default:
-		return introFlavors[4]
+	for _, c := range root.Commands() {
+		if c.GroupID == "" {
+			c.GroupID = groupMore
+		}
 	}
+	root.SetHelpCommandGroupID(groupMore)
+	root.SetCompletionCommandGroupID(groupMore)
+	return root
 }
 
 const defaultConfigTemplate = `proxy:
@@ -174,60 +152,27 @@ type secretsFile struct {
 
 func initCmd() *cobra.Command {
 	var force bool
-	var generateCA bool
-
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Bootstrap GhostKey config, secrets, and safety defaults",
+		Short: "Set up ~/.ghostkey (ghostkey run does this for you on first use)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			targetDir, err := defaultGhostKeyDir()
+			store, err := bootstrap(force)
 			if err != nil {
 				return err
 			}
-			absDir, err := filepath.Abs(targetDir)
-			if err != nil {
-				return err
-			}
-			if err := os.MkdirAll(absDir, 0750); err != nil {
-				return err
-			}
-
-			configPath := filepath.Join(absDir, "ghostkey.yaml")
-			secretsPath := filepath.Join(absDir, "secrets.yaml")
-
-			store := "file"
-			if ks, err := keystore.Default(); err == nil {
-				store = "keychain"
-				fmt.Printf("  ✓ Real keys will be kept in the %s, not in a file\n", ks.Name())
-			}
-			if err := writeBootstrapFile(configPath, strings.Replace(defaultConfigTemplate, "store: STORE", "store: "+store, 1), force); err != nil {
-				return err
-			}
-			if err := writeBootstrapFile(secretsPath, defaultVaultMappingsTemplate, force); err != nil {
-				return err
-			}
-			if generateCA {
-				if _, err := proxy.NewCAManager("", ""); err != nil {
-					return fmt.Errorf("generate CA: %w", err)
+			dir, _ := defaultGhostKeyDir()
+			where := "secrets.yaml"
+			if store == "keychain" {
+				if ks, err := keystore.Default(); err == nil {
+					where = "the " + ks.Name()
 				}
 			}
-
-			fmt.Printf("  ✓ Wrote %s\n", configPath)
-			fmt.Printf("  ✓ Wrote %s\n", secretsPath)
-			if generateCA {
-				fmt.Println("  ✓ Generated local GhostKey CA")
-			}
-			fmt.Println()
-			fmt.Println("  Next steps:")
-			fmt.Printf("    ghostkey ca install\n")
-			fmt.Printf("    ghostkey vault add -c %s GHOST::openai\n", configPath)
-			fmt.Printf("    ghostkey start -c %s\n", configPath)
-			fmt.Println()
+			fmt.Printf("  ✓ GhostKey is set up in %s. Real keys go to %s.\n\n", dir, where)
+			fmt.Printf("  Run an agent:  ghostkey run -- claude\n\n")
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing ghostkey.yaml and secrets.yaml")
-	cmd.Flags().BoolVar(&generateCA, "ca", true, "Generate the local GhostKey CA during init")
 	return cmd
 }
 
@@ -265,19 +210,9 @@ func startCmd() *cobra.Command {
 			}
 			defer closeFn()
 
-			// First-run experience: no vault entries yet
 			if len(v.ListGhosts()) == 0 {
-				fmt.Println("  First time running? Let's get you set up.")
-				fmt.Println()
-				fmt.Println("  1. Add a credential:")
-				fmt.Println("     ghostkey vault add GHOST::openai")
-				fmt.Println()
-				fmt.Println("  2. Run your agent through GhostKey:")
-				fmt.Println("     ghostkey wrap -- claude")
-				fmt.Println("     ghostkey wrap -- python agent.py")
-				fmt.Println()
-				fmt.Println("  3. Check that everything's working:")
-				fmt.Println("     ghostkey doctor")
+				fmt.Println("  No keys yet. Run an agent with `ghostkey run -- <command>` and GhostKey")
+				fmt.Println("  picks up the keys in its environment and in .env files.")
 				fmt.Println()
 			}
 
@@ -301,12 +236,15 @@ func startCmd() *cobra.Command {
 			var dash *dashboard.Server
 			if cfg.Dashboard.Enabled && cfg.Audit.Enabled && cfg.Audit.FilePath != "" {
 				dash = dashboard.New(cfg.Dashboard.ListenAddr, cfg.Audit.FilePath, dashboardInfo(cfg, v, ca))
+				if path, err := scanReportPath(); err == nil {
+					dash.WithScanReport(path)
+				}
 				go func() {
 					if err := dash.ListenAndServe(); err != nil {
 						logger.Warn("dashboard: not started", zap.Error(err))
 					}
 				}()
-				fmt.Printf("  Receipts:  http://%s\n", cfg.Dashboard.ListenAddr)
+				fmt.Printf("  Dashboard: http://%s\n", cfg.Dashboard.ListenAddr)
 			}
 			fmt.Println()
 
@@ -680,7 +618,7 @@ provider's hosts. For anything else, pass --host:
 			name := strings.ToUpper(strings.TrimPrefix(ghost, "GHOST::"))
 			fmt.Printf("\n  ✓ Saved. Use it like this:\n\n")
 			fmt.Printf("    export %s_API_KEY=%s\n", name, ghost)
-			fmt.Printf("    ghostkey wrap -- python agent.py\n\n")
+			fmt.Printf("    ghostkey run -- python agent.py\n\n")
 			return nil
 		},
 	}
@@ -936,87 +874,6 @@ func versionCmd() *cobra.Command {
 }
 
 // ----------------------------------------------------------------------------
-// ghostkey wrap
-// ----------------------------------------------------------------------------
-
-func wrapCmd() *cobra.Command {
-	var port int
-	var cfgFile string
-	var envMappings []string
-	var autoEnv bool
-	cmd := &cobra.Command{
-		Use:   "wrap -- <command> [args...]",
-		Short: "Run a command with proxy env vars injected (agent never touches system proxy)",
-		Long: `Run a command as a subprocess with GhostKey proxy env vars injected only for that process.
-Does not touch system proxy settings. Does not affect other terminals.
-
-Examples:
-  ghostkey wrap -- claude
-  ghostkey wrap -- python agent.py
-  ghostkey wrap -- aider --model gpt-4o
-  ghostkey wrap -- npx @anthropic-ai/claude-code`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) == 0 {
-				return fmt.Errorf("usage: ghostkey wrap -- <command> [args...]")
-			}
-
-			proxyURL := fmt.Sprintf("http://127.0.0.1:%d", port)
-
-			// Check proxy is reachable
-			conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
-			if err != nil {
-				return fmt.Errorf(
-					"  ✗ Proxy is not running\n    GhostKey needs to be running before you can wrap commands.\n    Fix: ghostkey start\n    Or install as a service: ghostkey service install",
-				)
-			}
-			_ = conn.Close()
-
-			assignments := []string{
-				"HTTPS_PROXY=" + proxyURL,
-				"HTTP_PROXY=" + proxyURL,
-				"https_proxy=" + proxyURL,
-				"http_proxy=" + proxyURL,
-				"NO_PROXY=localhost,127.0.0.1,::1",
-				"no_proxy=localhost,127.0.0.1,::1",
-			}
-
-			existingEnv := envSliceToMap(os.Environ())
-			if autoEnv || len(envMappings) > 0 {
-				cfg, err := config.Load(cfgFile)
-				if err == nil {
-					logger := zap.NewNop()
-					v, closeFn, vaultErr := buildVault(cfg, logger)
-					if vaultErr == nil {
-						defer closeFn()
-						if autoEnv {
-							assignments = append(assignments, inferGhostEnvAssignments(v.ListGhosts(), existingEnv)...)
-						}
-					}
-				}
-			}
-
-			explicitAssignments, err := parseWrapEnvMappings(envMappings)
-			if err != nil {
-				return err
-			}
-			assignments = append(assignments, explicitAssignments...)
-
-			proc := exec.Command(args[0], args[1:]...) //nolint:gosec // intentional: wraps arbitrary user command with proxy env vars
-			proc.Env = mergeEnvAssignments(os.Environ(), assignments)
-			proc.Stdin = os.Stdin
-			proc.Stdout = os.Stdout
-			proc.Stderr = os.Stderr
-			return proc.Run()
-		},
-	}
-	cmd.Flags().IntVar(&port, "port", 9876, "GhostKey proxy port")
-	cmd.Flags().StringVarP(&cfgFile, "config", "c", "", "Config file used to infer ghost-token env vars")
-	cmd.Flags().StringArrayVar(&envMappings, "env", nil, "Explicit env assignment in KEY=GHOST::token form")
-	cmd.Flags().BoolVar(&autoEnv, "auto-env", true, "Infer common provider env vars from configured ghost tokens")
-	return cmd
-}
-
-// ----------------------------------------------------------------------------
 // ghostkey doctor
 // ----------------------------------------------------------------------------
 
@@ -1220,209 +1077,6 @@ func isServiceInstalled() bool {
 		return err == nil
 	}
 	return false
-}
-
-// ----------------------------------------------------------------------------
-// ghostkey scan
-// ----------------------------------------------------------------------------
-
-// credentialPattern defines a regex pattern for detecting a type of credential.
-type credentialPattern struct {
-	Name    string
-	Pattern *regexp.Regexp
-	Ghost   string // suggested ghost token suffix
-}
-
-var credentialPatterns = []credentialPattern{
-	{Name: "OpenAI API key", Pattern: regexp.MustCompile(`sk-proj-[a-zA-Z0-9_\-]{20,}`), Ghost: "openai"},
-	{Name: "OpenAI API key (legacy)", Pattern: regexp.MustCompile(`sk-[a-zA-Z0-9]{48}`), Ghost: "openai"},
-	{Name: "Anthropic API key", Pattern: regexp.MustCompile(`sk-ant-api\d{2}-[a-zA-Z0-9\-_]{40,}`), Ghost: "anthropic"},
-	{Name: "GitHub token", Pattern: regexp.MustCompile(`ghp_[a-zA-Z0-9]{36}`), Ghost: "github"},
-	{Name: "GitHub Actions token", Pattern: regexp.MustCompile(`ghs_[a-zA-Z0-9]{36}`), Ghost: "github-actions"},
-	{Name: "AWS Access Key ID", Pattern: regexp.MustCompile(`AKIA[0-9A-Z]{16}`), Ghost: "aws"},
-	{Name: "Stripe secret key", Pattern: regexp.MustCompile(`sk_live_[a-zA-Z0-9]{24}`), Ghost: "stripe"},
-	{Name: "Stripe test key", Pattern: regexp.MustCompile(`sk_test_[a-zA-Z0-9]{24}`), Ghost: "stripe-test"},
-	{Name: "HuggingFace token", Pattern: regexp.MustCompile(`hf_[a-zA-Z0-9]{37}`), Ghost: "huggingface"},
-}
-
-type scanMatch struct {
-	File    string
-	Line    int
-	Content string
-	Pattern credentialPattern
-	Ghost   string
-}
-
-var skipDirs = map[string]bool{
-	".git":         true,
-	"node_modules": true,
-	"vendor":       true,
-	".venv":        true,
-	"__pycache__":  true,
-	".cache":       true,
-}
-
-var skipExts = map[string]bool{
-	".lock": true, ".sum": true, ".bin": true, ".exe": true,
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
-	".svg": true, ".ico": true, ".woff": true, ".ttf": true,
-	".zip": true, ".tar": true, ".gz": true, ".br": true,
-}
-
-func scanCmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "scan [path]",
-		Short: "Scan a directory for exposed credentials that AI agents could exfiltrate",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			scanPath := "."
-			if len(args) > 0 {
-				scanPath = args[0]
-			}
-
-			absPath, err := filepath.Abs(scanPath)
-			if err != nil {
-				return err
-			}
-
-			fmt.Printf("\n  Scanning for exposed credentials in %s...\n\n", absPath)
-
-			var matches []scanMatch
-			err = filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error {
-				if err != nil {
-					return nil // skip unreadable
-				}
-				if info.IsDir() {
-					if skipDirs[info.Name()] {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				ext := strings.ToLower(filepath.Ext(path))
-				if skipExts[ext] {
-					return nil
-				}
-				// Skip files larger than 1 MB
-				if info.Size() > 1024*1024 {
-					return nil
-				}
-
-				data, err := os.ReadFile(path) //nolint:gosec // intentional: path is from filepath.Walk output, not user input
-				if err != nil {
-					return nil
-				}
-
-				lines := strings.Split(string(data), "\n")
-				for lineNum, line := range lines {
-					// Skip lines that already have GHOST:: tokens
-					if strings.Contains(line, "GHOST::") {
-						continue
-					}
-					for _, pat := range credentialPatterns {
-						if pat.Pattern.MatchString(line) {
-							// Make relative path for display
-							rel, _ := filepath.Rel(absPath, path)
-							ghost := "GHOST::" + pat.Ghost
-							matches = append(matches, scanMatch{
-								File:    rel,
-								Line:    lineNum + 1,
-								Content: strings.TrimSpace(line),
-								Pattern: pat,
-								Ghost:   ghost,
-							})
-							break // one match per line
-						}
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-
-			if len(matches) == 0 {
-				fmt.Println("  ✓ No exposed credentials found.")
-				fmt.Println()
-				return nil
-			}
-
-			fmt.Printf("  ⚠ Found %d exposed credential(s)\n\n", len(matches))
-			for _, m := range matches {
-				// Truncate long content for display
-				content := m.Content
-				if len(content) > 80 {
-					content = content[:80] + "..."
-				}
-				fmt.Printf("  %s (line %d)\n", m.File, m.Line)
-				fmt.Printf("    %s\n", content)
-				fmt.Printf("    → Replace with: %s\n", suggestReplacement(m.Content, m.Pattern, m.Ghost))
-				fmt.Printf("    → Then run: ghostkey vault add %s\n\n", m.Ghost)
-			}
-
-			fmt.Println("  ─────────────────────────────────────────────────────")
-			fmt.Printf("  Any AI agent running in this directory has access to\n")
-			fmt.Printf("  all %d of these real credentials.\n\n", len(matches))
-
-			fmt.Printf("  Fix automatically? [y/N]: ")
-			reader := stdin
-			answer, _ := reader.ReadString('\n')
-			answer = strings.TrimSpace(strings.ToLower(answer))
-
-			if answer != "y" && answer != "yes" {
-				fmt.Println()
-				return nil
-			}
-
-			fmt.Println()
-			return applyFixes(absPath, matches)
-		},
-	}
-	return cmd
-}
-
-// suggestReplacement replaces the matched token in the line with the ghost token.
-func suggestReplacement(line string, pat credentialPattern, ghost string) string {
-	return pat.Pattern.ReplaceAllString(line, ghost)
-}
-
-// applyFixes rewrites files replacing matched credentials with ghost tokens.
-func applyFixes(basePath string, matches []scanMatch) error {
-	// Group matches by file
-	byFile := make(map[string][]scanMatch)
-	for _, m := range matches {
-		byFile[m.File] = append(byFile[m.File], m)
-	}
-
-	ghostsAdded := map[string]bool{}
-
-	for relPath, fileMatches := range byFile {
-		fullPath := filepath.Join(basePath, relPath)
-		data, err := os.ReadFile(fullPath) //nolint:gosec // intentional: certPath is derived from user home directory
-		if err != nil {
-			fmt.Printf("  ✗ Could not read %s: %v\n", relPath, err)
-			continue
-		}
-
-		content := string(data)
-		for _, m := range fileMatches {
-			content = m.Pattern.Pattern.ReplaceAllString(content, m.Ghost)
-			ghostsAdded[m.Ghost] = true
-		}
-
-		if err := os.WriteFile(fullPath, []byte(content), 0600); err != nil { //nolint:gosec // path is constructed from Walk output, not user input
-			fmt.Printf("  ✗ Could not write %s: %v\n", relPath, err)
-			continue
-		}
-		fmt.Printf("  → Rewrote %s\n", relPath)
-	}
-
-	fmt.Println()
-	for ghost := range ghostsAdded {
-		fmt.Printf("  Run: ghostkey vault add %s\n", ghost)
-	}
-
-	fmt.Printf("\n  ✓ Done. Your agents now run with ghost tokens only.\n\n")
-	return nil
 }
 
 // ----------------------------------------------------------------------------
@@ -2077,7 +1731,10 @@ func setStoreInConfig(cfg *config.Config) error {
 // includes a real credential.
 func dashboardInfo(cfg *config.Config, v vault.Vault, ca *proxy.CAManager) func() dashboard.Info {
 	return func() dashboard.Info {
-		info := dashboard.Info{Version: Version, ProxyAddr: cfg.Proxy.ListenAddr, InspectAll: cfg.Proxy.InspectAll, RequirePQ: cfg.Proxy.RequirePQ}
+		info := dashboard.Info{Version: Version, ProxyAddr: cfg.Proxy.ListenAddr, ProxyUp: reachable(cfg.Proxy.ListenAddr), InspectAll: cfg.Proxy.InspectAll, RequirePQ: cfg.Proxy.RequirePQ}
+		if ks, err := keystore.Default(); err == nil {
+			info.Store = ks.Name()
+		}
 		if ca != nil {
 			info.CAConstrained, info.CAHosts = ca.Constrained()
 		}
@@ -2094,7 +1751,7 @@ func dashboardInfo(cfg *config.Config, v vault.Vault, ca *proxy.CAManager) func(
 			case isFile && fv.InStore(g):
 				stored = "keychain"
 			}
-			info.Tokens = append(info.Tokens, dashboard.Token{Ghost: g, Hosts: p.Hosts, In: p.In, Source: string(src), Stored: stored})
+			info.Tokens = append(info.Tokens, dashboard.Token{Ghost: g, Env: providerEnvVars[inferProviderFromGhost(g)], Hosts: p.Hosts, In: p.In, Source: string(src), Stored: stored})
 		}
 		return info
 	}
@@ -2104,8 +1761,9 @@ func dashboardCmd() *cobra.Command {
 	var cfgFile string
 	var noOpen bool
 	cmd := &cobra.Command{
-		Use:   "dashboard",
-		Short: "Open the local receipts page: what GhostKey injected, blocked and scrubbed",
+		Use:     "dashboard",
+		GroupID: groupMain,
+		Short:   "Open the dashboard: your keys, where they were used, what was blocked",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(cfgFile)
 			if err != nil {
@@ -2118,7 +1776,7 @@ func dashboardCmd() *cobra.Command {
 			// If the proxy is already serving it, just open it.
 			if c, err := net.DialTimeout("tcp", cfg.Dashboard.ListenAddr, 300*time.Millisecond); err == nil {
 				_ = c.Close()
-				fmt.Printf("  Receipts: %s\n", url)
+				fmt.Printf("  Dashboard: %s\n", url)
 				if !noOpen {
 					openBrowser(url)
 				}
@@ -2131,11 +1789,14 @@ func dashboardCmd() *cobra.Command {
 			defer closeFn()
 			ca, _ := proxy.NewCAManager(cfg.CA.CertFile, cfg.CA.KeyFile)
 			dash := dashboard.New(cfg.Dashboard.ListenAddr, cfg.Audit.FilePath, dashboardInfo(cfg, v, ca))
+			if path, err := scanReportPath(); err == nil {
+				dash.WithScanReport(path)
+			}
 			ln, err := net.Listen("tcp", cfg.Dashboard.ListenAddr)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("  Receipts: %s  (Ctrl-C to stop)\n", url)
+			fmt.Printf("  Dashboard: %s  (Ctrl-C to stop)\n", url)
 			if !noOpen {
 				openBrowser(url)
 			}

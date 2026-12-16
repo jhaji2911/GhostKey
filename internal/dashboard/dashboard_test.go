@@ -3,6 +3,7 @@ package dashboard
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jhaji2911/ghostkey/internal/audit"
+	"github.com/jhaji2911/ghostkey/internal/scan"
 )
 
 func writeLog(t *testing.T) string {
@@ -35,6 +37,9 @@ func TestSummarize(t *testing.T) {
 	c := s.Today
 	if c.Injections != 3 || c.Requests != 2 || c.Blocked != 1 || c.Scrubbed != 1 || c.PQ != 1 || c.TLS != 2 {
 		t.Fatalf("got %+v", c)
+	}
+	if s.ByToken["GHOST::openai"].LastUsed.IsZero() || !s.ByToken["GHOST::github"].LastUsed.After(s.ByToken["GHOST::openai"].LastUsed.Add(-time.Second)) {
+		t.Fatalf("last used not recorded: %+v", s.ByToken)
 	}
 	if !s.Chain.OK || s.Chain.Events != 4 {
 		t.Fatalf("chain: %+v", s.Chain)
@@ -98,5 +103,31 @@ func TestEventsStreamNewLines(t *testing.T) {
 		if strings.HasPrefix(line, "data: ") && strings.Contains(line, "exfil.example") {
 			return
 		}
+	}
+}
+
+func TestScanReport(t *testing.T) {
+	path := t.TempDir() + "/latest.json"
+	srv := httptest.NewServer(New("", writeLog(t), nil).WithScanReport(path).srv.Handler)
+	defer srv.Close()
+	get := func() (int, string) {
+		resp, err := http.Get(srv.URL + "/api/scan")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, _ := get(); code != http.StatusNotFound {
+		t.Fatalf("before any scan: got %d, want 404", code)
+	}
+	r := &scan.Report{Root: "/work/acme", Files: 3, Findings: []scan.Finding{{Kind: "OpenAI API key", File: ".env", Line: 1, Masked: "sk-proj-…(48 chars)", Ghost: "GHOST::openai"}}}
+	if err := r.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	code, body := get()
+	if code != http.StatusOK || !strings.Contains(body, `"ghost":"GHOST::openai"`) {
+		t.Fatalf("got %d %s", code, body)
 	}
 }

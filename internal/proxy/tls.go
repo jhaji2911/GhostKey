@@ -132,10 +132,6 @@ func generateAndSaveCAFor(permitted []string) (*CAManager, error) {
 		return nil, fmt.Errorf("tls: write CA key: %w", err)
 	}
 
-	fmt.Printf("\n=== GhostKey CA Certificate Generated ===\n")
-	fmt.Printf("Location: %s\n", certPath)
-	fmt.Printf("Run 'ghostkey ca install' to add it to your system trust store.\n\n")
-
 	return &CAManager{caCert: caCert, caKey: caKey}, nil
 }
 

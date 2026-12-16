@@ -1,8 +1,10 @@
-// Package dashboard serves GhostKey's local receipts page: what the proxy injected,
-// blocked and scrubbed, which connections were quantum-safe, and whether the audit
-// log is intact.
+// Package dashboard serves GhostKey's local dashboard: each protected key and where
+// it was used, what the proxy blocked and scrubbed, which connections were
+// quantum-safe, whether the audit log is intact, and which real keys the latest
+// scan found in files.
 //
-// It only ever reads the audit log, which never contains real credentials. It binds
+// It only ever reads the audit log and the scan report, neither of which contains
+// real credentials. It binds
 // to localhost and refuses requests whose Host header isn't a loopback name, so a
 // web page using DNS rebinding can't read it.
 package dashboard
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jhaji2911/ghostkey/internal/audit"
+	"github.com/jhaji2911/ghostkey/internal/scan"
 )
 
 //go:embed static
@@ -31,6 +34,7 @@ var static embed.FS
 // Token describes one registered ghost token for display. Never a real value.
 type Token struct {
 	Ghost  string   `json:"ghost"`
+	Env    []string `json:"env,omitempty"` // variables `ghostkey run` sets to this token
 	Hosts  []string `json:"hosts"`
 	In     []string `json:"in"`
 	Source string   `json:"source"` // explicit, preset or none
@@ -41,6 +45,8 @@ type Token struct {
 type Info struct {
 	Version       string   `json:"version"`
 	ProxyAddr     string   `json:"proxy_addr"`
+	ProxyUp       bool     `json:"proxy_up"`
+	Store         string   `json:"store,omitempty"` // e.g. "macOS Keychain"
 	InspectAll    bool     `json:"inspect_all"`
 	RequirePQ     bool     `json:"require_pq"`
 	CAConstrained bool     `json:"ca_constrained"`
@@ -51,6 +57,7 @@ type Info struct {
 // Server is the dashboard HTTP server.
 type Server struct {
 	auditPath string
+	scanPath  string
 	info      func() Info
 	srv       *http.Server
 }
@@ -64,7 +71,14 @@ func New(addr, auditPath string, info func() Info) *Server {
 	mux.Handle("GET /", http.FileServer(http.FS(sub)))
 	mux.HandleFunc("GET /api/summary", s.summary)
 	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("GET /api/scan", s.scan)
 	s.srv = &http.Server{Addr: addr, Handler: guard(mux), ReadHeaderTimeout: 5 * time.Second}
+	return s
+}
+
+// WithScanReport shows the scan report at path, as written by `ghostkey scan`.
+func (s *Server) WithScanReport(path string) *Server {
+	s.scanPath = path
 	return s
 }
 
@@ -114,6 +128,8 @@ type Counts struct {
 	Scrubbed   int `json:"scrubbed"`   // real keys removed from responses
 	PQ         int `json:"pq"`         // forwarded requests that used post-quantum key exchange
 	TLS        int `json:"tls"`        // forwarded requests with a known key exchange
+	// LastUsed is the newest forwarded request that carried a credential.
+	LastUsed time.Time `json:"last_used,omitzero"`
 }
 
 // Summary is everything the page renders.
@@ -147,6 +163,9 @@ func add(c *Counts, e audit.Event) {
 	case audit.EventIntercept:
 		c.Requests++
 		c.Injections += e.Rewrites
+		if e.Timestamp.After(c.LastUsed) {
+			c.LastUsed = e.Timestamp
+		}
 	case audit.EventBlocked:
 		c.Blocked++
 	case audit.EventScrub:
@@ -241,6 +260,25 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(sum)
+}
+
+// scan returns the latest scan report, or 404 if there isn't one yet.
+func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
+	if s.scanPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+	rep, err := scan.Load(s.scanPath)
+	if errors.Is(err, os.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not read the scan report", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(rep)
 }
 
 // events streams new audit events as server-sent events until the client leaves.

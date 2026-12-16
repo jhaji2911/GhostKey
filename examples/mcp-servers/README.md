@@ -49,7 +49,7 @@ If you prefer to configure manually, here's an example `mcp.json` before and aft
   "mcpServers": {
     "my-api-server": {
       "command": "ghostkey",
-      "args": ["wrap", "--", "node", "server.js"],
+      "args": ["run", "--", "node", "server.js"],
       "env": {
         "OPENAI_API_KEY": "GHOST::openai",
         "GITHUB_TOKEN": "GHOST::github"
@@ -69,7 +69,7 @@ ghostkey vault add GHOST::github
 ## Restart Your Editor
 
 After modifying MCP configs, restart your editor (Cursor, VS Code, Claude Desktop).
-The MCP server will launch through `ghostkey wrap`, which injects the proxy only
+The MCP server will launch through `ghostkey run`, which injects the proxy only
 for that server process. Other servers and tools are unaffected.
 
 ## Verify

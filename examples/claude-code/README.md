@@ -24,7 +24,7 @@
 3. Run Claude Code through GhostKey:
 
    ```bash
-   ghostkey wrap -- claude
+   ghostkey run -- claude
    ```
 
    GhostKey injects `HTTPS_PROXY` only for the Claude process — it does not
@@ -33,7 +33,7 @@
 4. **Permanent alias** — Add to `~/.zshrc` or `~/.bashrc`:
 
    ```bash
-   alias claude="ghostkey wrap -- claude"
+   alias claude="ghostkey run -- claude"
    ```
 
    Now every `claude` invocation is automatically protected.
