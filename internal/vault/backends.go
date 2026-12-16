@@ -3,6 +3,7 @@ package vault
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/fsnotify/fsnotify"
@@ -60,7 +61,10 @@ func NewFileVaultWithStore(path string, watch bool, logger *zap.Logger, store ke
 		if err != nil {
 			return nil, fmt.Errorf("vault: file backend: fsnotify: %w", err)
 		}
-		if err := w.Add(path); err != nil {
+		// Watch the directory, not the file: GhostKey writes secrets.yaml by renaming
+		// a temp file over it, and a watch on the old file doesn't follow the rename
+		// on Linux.
+		if err := w.Add(filepath.Dir(path)); err != nil {
 			_ = w.Close()
 			return nil, fmt.Errorf("vault: file backend: watch %q: %w", path, err)
 		}
@@ -129,6 +133,9 @@ func (f *FileVault) watchLoop() {
 		case event, ok := <-f.watcher.Events:
 			if !ok {
 				return
+			}
+			if filepath.Base(event.Name) != filepath.Base(f.path) {
+				continue // another file in the same directory
 			}
 			if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) {
 				f.logger.Info("vault: secrets file changed, reloading",
