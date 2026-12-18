@@ -190,12 +190,18 @@ footer { border-top: 1px solid var(--line); padding-block: 28px calc(28px + env(
 .product.flip .product-copy { order: 2; }
 @media (max-width: 920px) { .product { grid-template-columns: minmax(0, 1fr); gap: 24px; } .product.flip .product-copy { order: 0; } }
 .product h3 { font-size: clamp(24px, 3vw, 30px); margin-top: 8px; }
+/* A recording that needs the full width to be legible goes below the copy. */
+.product.wide { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+.product.wide .product-copy > p { max-width: 760px; }
+.product.wide .feats { display: block; column-count: 2; column-gap: 44px; }
+.product.wide .feats li { break-inside: avoid; margin-bottom: 10px; }
+.product.wide .shot { max-width: 1120px; width: 100%; justify-self: center; }
+.product.wide .shot.term { max-width: 1000px; }
+@media (max-width: 920px) { .product.wide .feats { column-count: 1; } }
 .feats { list-style: none; padding: 0; margin: 18px 0 0; display: flex; flex-direction: column; gap: 10px; }
 .feats li { color: var(--muted); padding-left: 22px; position: relative; font-size: 15px; }
 .feats li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 8px; height: 8px; border-radius: 2px; background: var(--ghost); }
 .feats b { color: var(--ink); font-weight: 600; }
-.code-card { margin: 0; background: var(--bg-2); border: 1px solid var(--line); border-radius: 14px; padding: 18px; font-size: 13px; line-height: 1.7; overflow-x: auto; }
-.code-card .x { color: var(--block); }
 .shot { margin: 0; }
 .shot img { width: 100%; height: auto; display: block; border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 30px 80px -40px color-mix(in srgb, var(--ghost) 30%, transparent); }
 .shot figcaption { margin-top: 10px; }

@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Popup preview</title>
+<link rel="stylesheet" href="../popup.css">
+<body>
+<script>
+  // Sample data for a store screenshot of the popup. Not used by the extension.
+  window.chrome = {
+    tabs: { query: async () => [{ url: "https://chatgpt.com/c/demo" }] },
+    runtime: {
+      async sendMessage(m) {
+        return {
+          enabled: true,
+          modelStatus: { on: true, state: "ready" },
+          stats: { masked: 48, restored: 41, recent: [
+            { detail: "person's name", preview: "Pr••••••••ma" }, { detail: "PAN (Indian tax ID)", preview: "AB••••••4F" },
+            { detail: "street address", preview: "42,3••••••••0038" }, { detail: "UPI ID", preview: "priy••••••axis" },
+            { detail: "payment card number", preview: "4111••••••••1111" }, { detail: "OpenAI API key", preview: "sk-p••••••••2345" } ] },
+        }[m.op];
+      },
+    },
+  };
+</script>
+<div id="slot"></div>
+<script type="module">
+  const html = await (await fetch("../popup.html")).text();
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll("img").forEach(i => i.setAttribute("src", "../" + i.getAttribute("src")));
+  document.getElementById("slot").replaceWith(...doc.body.children);
+  await import("../popup.js");
+</script>
+</body>

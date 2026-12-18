@@ -36,6 +36,16 @@ Works in Chrome, Edge, Brave and other Chromium browsers (version 120+).
 | `[EMAIL_n]` | email address | format |
 | `[PHONE_n]` | phone number | Indian mobile or international format |
 | `[SECRET_n]` | OpenAI, Anthropic, GitHub, AWS, Google, Stripe and Slack keys, JWTs, private keys | known prefixes |
+| `[NAME_n]` | people's names | on-device model (opt-in) |
+| `[ADDRESS_n]` | street addresses with a street or PIN/postcode | on-device model (opt-in) |
+
+### Names and addresses: an on-device model
+
+Names and addresses don't have checksums, so they need a model. Turn on **Also detect names and addresses** in the popup and GhostKey downloads a small model once (70 MB, [OpenMed PII ClinicalE5 Small](https://huggingface.co/OpenMed/OpenMed-PII-ClinicalE5-Small-33M-v1-onnx-android), 33M parameters, Apache-2.0) and runs it in the browser with ONNX Runtime. It finds Indian and international names and full addresses, and leaves a bare city or ordinary technical text alone. It takes about 0.1–0.3 s per message on a laptop.
+
+- The model runs in an offscreen document's worker, inside the extension. Text never leaves the device; the only network request is the one-time download from huggingface.co, which the browser caches.
+- Pastes are held for that fraction of a second while the model looks. Typed text is checked in the background as you pause, so a message is only held at send time when something was actually found.
+- Validated detectors win over the model where they overlap.
 
 The same value always gets the same placeholder, so a conversation stays coherent.
 
@@ -49,7 +59,7 @@ The same value always gets the same placeholder, so a conversation stays coheren
 
 ## Limits
 
-- **Names and street addresses aren't detected yet.** The detectors use patterns and checksums. A small on-device model for names and addresses is the next step.
+- **Names and addresses need the optional model.** Without it, only the validated detectors run. The model can miss unusual names or addresses, and it can't see text typed and sent within about 0.3 s.
 - **Copy buttons copy placeholders.** The chat site's own "copy" button copies what the AI wrote, which is the placeholders.
 - **Restored values last for the browser session.** After a restart, older chats show placeholders.
 - **File uploads and images aren't scanned.**

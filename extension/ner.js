@@ -66,6 +66,12 @@ export async function detect(ner, text) {
       const score = group.scores.reduce((a, b) => a + b, 0) / group.scores.length;
       const keep = score >= MIN_SCORE && (group.kind === "NAME" || [...group.types].some(t => ADDRESS_ANCHOR.has(t)));
       if (keep) {
+        // House numbers ("42,", "12B", "#4/1", "Flat 7") often go unlabeled; pull one in.
+        if (group.kind === "ADDRESS") {
+          const before = part.slice(Math.max(0, group.start - 24), group.start);
+          const m = before.match(/(?:\b(?:flat|house|plot|door|no\.?)\s*)?#?\b\d+[A-Za-z]?(?:\/\d+)?[\s,]*$/i);
+          if (m) group.start -= m[0].length;
+        }
         const value = part.slice(group.start, group.end).replace(/[\s,.;:]+$/, "");
         if (value.length >= 2) found.push({ kind: group.kind, value, start: offset + group.start, end: offset + group.start + value.length, score });
       }

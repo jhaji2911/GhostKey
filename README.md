@@ -290,6 +290,7 @@ ghostkey version
 - **Dashboard** redesigned around your keys: per-key uses, blocks, post-quantum share and last use; keys exposed in files; filterable activity; checks. The receipt image is gone.
 - **`ghostkey scan`** no longer prints the matched line, which held the real key. `--fix` stores each key before replacing it, instead of deleting it from the file. Keys GhostKey can't stand in for (AWS, Google, Slack) are reported but left alone, and private keys are reported too. `--check` exits 1 for CI and git hooks.
 - **Chat guard extension** for ChatGPT, Claude and Gemini: reversible placeholders for Aadhaar, PAN, GSTIN, IFSC, UPI, cards, IBAN, SSN, email, phone and API keys; restored values hidden from page scripts.
+- **Names and addresses** via an opt-in on-device model (OpenMed PII, 33M parameters, Apache-2.0) running in the browser with ONNX Runtime.
 - **`detect/`**: the Rust detection engine, built as WebAssembly for the extension.
 - Release zips now include `ghostkey-chat-extension.zip`.
 

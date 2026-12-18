@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>GhostKey</title>
-<meta name="description" content="GhostKey keeps API keys and personal data out of AI, on your own machine. A credential firewall for agents and a browser extension for ChatGPT, Claude and Gemini.">
+<meta name="description" content="GhostKey keeps API keys and personal data out of AI, on your own machine. One command runs your agent with placeholders instead of keys; a browser extension does the same for ChatGPT, Claude and Gemini.">
 <meta property="og:title" content="GhostKey: keep keys and personal data out of AI">
 <meta property="og:description" content="Agents get placeholders instead of API keys. Chats get placeholders instead of customer data. You see the real values; the AI never does. Open source, runs locally.">
 <meta name="theme-color" content="#0b0c0f">
@@ -72,29 +72,25 @@
         <p>Real values never leave your machine for the AI. Placeholders go out; real values come back only where they belong.</p>
       </div>
 
-      <article class="product">
+      <article class="product wide">
         <div class="product-copy">
           <p class="eyebrow">For AI agents · CLI for macOS and Linux</p>
           <h3>A credential firewall</h3>
-          <p class="quiet-lg">Run Claude Code, Codex, LangGraph or your own agent with <code>GHOST::</code> placeholders instead of API keys. A local proxy swaps in the real key on the way out, only for the hosts that key belongs to.</p>
+          <p class="quiet-lg">One command: <code>ghostkey run -- claude</code>. GhostKey takes the API keys out of the agent's environment and out of the <code>.env</code> files it could read, locks them in your OS keychain, and hands the agent <code>GHOST::</code> placeholders. A local proxy puts the real key back on the way out, only for the host that key belongs to.</p>
           <ul class="feats">
+            <li><b>Nothing to set up.</b> The first run creates the config and a local certificate. The agent trusts it through environment variables: no system-wide install, no sudo, no second terminal.</li>
             <li><b>Host-bound keys.</b> An OpenAI key only ever goes to api.openai.com. Presets cover 18 providers; anything else needs an explicit host, or it's never used.</li>
             <li><b>Exfiltration blocked.</b> A prompt-injected agent that sends a key anywhere else gets a 403, and the attempt is logged.</li>
             <li><b>Echoes scrubbed.</b> If an API reflects your key back, it's swapped for the placeholder before the agent reads it, even in streamed responses.</li>
-            <li><b>Keys in your OS keychain.</b> macOS Keychain or Linux Secret Service. The config file holds only placeholder names.</li>
+            <li><b>Keys in your OS keychain.</b> macOS Keychain or Linux Secret Service. Files keep only placeholder names, and a key is saved before its file is changed.</li>
             <li><b>Only API traffic is decrypted.</b> Everything else passes through untouched.</li>
+            <li><b>Straight about limits.</b> Keys it can't stand in for, such as AWS keys that sign requests locally, are flagged with what to do instead, never rewritten.</li>
           </ul>
         </div>
-        <pre class="code-card" aria-label="Example terminal session"><span class="c">$ ghostkey vault add GHOST::openai</span>
-  Only redeemed for: api.openai.com (in: header)
-  ✓ Real key saved in the macOS Keychain
-
-<span class="c">$ ghostkey run -- python agent.py</span>
-  OPENAI_API_KEY=GHOST::openai
-
-<span class="c"># agent tries: POST https://paste.example/?k=GHOST::openai</span>
-  <span class="x">403 GhostKey refused to send GHOST::openai to
-  paste.example: host is not in the token's policy.</span></pre>
+        <figure class="shot term">
+          <img src="/media/ghostkey-run.gif" width="1000" height="640" loading="lazy" alt="A terminal: cat .env shows a real OpenAI key; ghostkey run -- ./agent.sh sets GhostKey up, asks to swap the key, and starts the agent. The agent reports its key is GHOST::openai and that api.openai.com received the real key, sk-proj-****3eea. cat .env now shows GHOST::openai, and ghostkey shows one key protected and the proxy running.">
+          <figcaption class="quiet">A real run. The agent only ever holds <code>GHOST::openai</code>; OpenAI's error message shows it received the real key from <code>.env</code>.</figcaption>
+        </figure>
       </article>
 
       <article class="product flip">
@@ -115,21 +111,21 @@
         </figure>
       </article>
 
-      <article class="product">
+      <article class="product wide">
         <div class="product-copy">
           <p class="eyebrow">Included with the CLI</p>
-          <h3>Receipts: see what it saved you</h3>
-          <p class="quiet-lg"><code>ghostkey start</code> serves a local page with every key used, misuse blocked and echo scrubbed, live. It also shows which requests were quantum-safe, and whether your setup is sound.</p>
+          <h3>A dashboard of every key</h3>
+          <p class="quiet-lg"><code>ghostkey dashboard</code> shows each key the agent can't see, where it was used, and what was stopped, as it happens.</p>
           <ul class="feats">
-            <li><b>Live feed and totals</b> for today, the week or all time.</li>
-            <li><b>Integrity checks:</b> audit chain intact, keys in the keychain, CA constrained.</li>
-            <li><b>A shareable receipt</b> with counts only: no token names, hosts or keys.</li>
+            <li><b>Per key:</b> the variable it stands in for, the hosts it may go to, uses, blocks, whether its traffic was quantum-safe, and when it was last used.</li>
+            <li><b>Exposed in files:</b> real keys still sitting in the folder an agent works in, masked, with the fix for each.</li>
+            <li><b>Live activity</b>, filterable to blocked requests, and checks: audit chain intact, keys out of plain text, CA constrained.</li>
             <li><b>Local only.</b> It binds to localhost and refuses other host names, so web pages can't read it.</li>
           </ul>
         </div>
         <figure class="shot">
-          <img src="/media/dashboard.png" width="2480" height="1800" loading="lazy" alt="The GhostKey receipts dashboard: 7 keys used without the agent seeing them, 1 misuse attempt blocked, 1 echoed key scrubbed, 71% of API requests quantum-safe, a live feed of events and integrity checks.">
-          <figcaption class="quiet">From a real run: OpenAI and Anthropic traffic was quantum-safe; GitHub and httpbin weren't yet.</figcaption>
+          <img src="/media/dashboard.gif" width="1120" height="945" loading="lazy" alt="The GhostKey dashboard while agents make requests: four protected keys with their uses, connection security and last use; an AWS key flagged in billing-service/.env as impossible to swap; and a live feed where OpenAI, Anthropic and GitHub requests appear, plus one blocked attempt to send GHOST::openai to paste.example.net.">
+          <figcaption class="quiet">From a real run in a test home that stored keys in a file, hence "plain text". OpenAI and Anthropic traffic was quantum-safe; GitHub's wasn't yet.</figcaption>
         </figure>
       </article>
     </div>
@@ -153,10 +149,11 @@
             <tr><td><code>[IBAN_n]</code> · <code>[SSN_n]</code></td><td>Bank account · US Social Security number</td><td>Mod-97 · area, group and serial rules</td></tr>
             <tr><td><code>[EMAIL_n]</code> · <code>[PHONE_n]</code></td><td>Email · phone</td><td>Format; Indian mobile or international</td></tr>
             <tr><td><code>[SECRET_n]</code></td><td>OpenAI, Anthropic, GitHub, AWS, Google, Stripe and Slack keys, JWTs, private keys</td><td>Known prefixes</td></tr>
+            <tr><td><code>[NAME_n]</code> · <code>[ADDRESS_n]</code></td><td>People's names · street addresses</td><td>A 33M-parameter model running in your browser (opt-in, 70 MB once)</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="quiet note">Not yet: names and street addresses. A small on-device model for those is next.</p>
+      <p class="quiet note">Names and addresses have no checksum, so they use a small on-device model. Text never leaves your device to be checked.</p>
     </div>
   </section>
 
@@ -213,7 +210,8 @@
             <li>Someone with OS-level access to your machine or keychain</li>
             <li>Misuse of a key at its own provider: use scoped keys</li>
             <li>An agent that ignores <code>HTTPS_PROXY</code>: sandbox it</li>
-            <li>Names and addresses in chats (not detected yet)</li>
+            <li>Keys that sign requests locally, like AWS: flagged, not swapped</li>
+            <li>Unusual names or addresses the on-device model misses</li>
             <li>HTTP/2, gRPC and WebSockets to API hosts (not yet)</li>
           </ul>
         </div>
@@ -286,17 +284,9 @@
 <pre id="install-cmds"><span class="c"># install</span>
 brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey
 brew install ghostkey
-
-<span class="c"># config and local CA; keys go to your keychain</span>
-ghostkey init
-ghostkey ca install
-ghostkey vault add GHOST::openai
-
-<span class="c"># run the proxy, then your agent through it</span>
-ghostkey start
-ghostkey run -- python agent.py
-
-<span class="c"># see what it caught</span>
+<span class="c"># run your agent; the first run sets everything up</span>
+ghostkey run -- claude
+<span class="c"># see every key and what it stopped</span>
 ghostkey dashboard</pre>
           </div>
         </div>
@@ -326,7 +316,7 @@ ghostkey dashboard</pre>
       <div class="sec-head"><h2>Questions</h2></div>
       <details><summary>Does anything leave my machine?</summary><p>No. Detection, masking, the mappings, the keys and the audit log all stay on your device. GhostKey has no server and no account. The only network traffic is your own requests to the APIs and chats you already use.</p></details>
       <details><summary>What does the AI provider see?</summary><p>Placeholders like <code>[EMAIL_1]</code> or <code>GHOST::openai</code>. It can tell that an email or a key was there, but not which one.</p></details>
-      <details><summary>Will it break my agents or chats?</summary><p>Agents run unchanged: <code>ghostkey run</code> sets the proxy and the placeholder variables. Only API hosts your keys are bound to are decrypted; everything else passes straight through. In chats, text with nothing sensitive is never touched.</p></details>
+      <details><summary>Will it break my agents or chats?</summary><p>Agents run unchanged: <code>ghostkey run</code> sets the proxy, the placeholder variables and the certificate the agent should trust, for that agent only. Only API hosts your keys are bound to are decrypted; everything else passes straight through. In chats, text with nothing sensitive is never touched.</p></details>
       <details><summary>What does "post-quantum" mean here?</summary><p>Connections to APIs that support it (OpenAI and Anthropic did in our tests) use hybrid ML-KEM key exchange, so traffic recorded today can't be decrypted by a future quantum computer. GhostKey reports it for every request and can require it with <code>proxy.require_pq</code>.</p></details>
       <details><summary>Is it free?</summary><p>Yes. It's open source on <a href="https://github.com/jhaji2911/GhostKey" rel="noopener">GitHub</a>.</p></details>
     </div>
@@ -338,7 +328,7 @@ ghostkey dashboard</pre>
   <div class="inner foot">
     <span class="brand small"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z" fill="currentColor"/><circle cx="13" cy="14" r="1.6" class="eye"/><circle cx="19" cy="14" r="1.6" class="eye"/></svg>GhostKey</span>
     <span class="quiet">Keep keys and personal data out of AI.</span>
-    <span class="quiet"><a href="https://github.com/jhaji2911/GhostKey" rel="noopener">Source</a> · Built by EEntropy Systems</span>
+    <span class="quiet"><a href="https://github.com/jhaji2911/GhostKey" rel="noopener">Source</a> · <a href="/privacy">Privacy</a> · Built by EEntropy Systems</span>
   </div>
 </footer>
 

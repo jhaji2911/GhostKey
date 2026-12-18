@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GhostKey privacy policy</title>
+<meta name="description" content="How GhostKey and the GhostKey for AI chats extension handle your data: everything is processed on your device, and nothing is collected.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0f'/%3E%3Cpath d='M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z' fill='%237cf5c8'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/styles.css">
+<style>
+  .policy { max-width: 72ch; padding-block: 48px 80px; }
+  .policy h1 { font-size: clamp(30px, 5vw, 42px); margin: 10px 0 8px; }
+  .policy h2 { font-size: 21px; margin: 34px 0 10px; }
+  .policy p, .policy li { color: var(--muted); }
+  .policy p + p { margin-top: 10px; }
+  .policy ul { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+  .policy strong { color: var(--ink); }
+  .policy .table-box { margin-top: 12px; }
+</style>
+</head>
+<body>
+<header class="top gutter">
+  <div class="inner bar">
+    <a class="brand" href="/" aria-label="GhostKey home">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 25V14a7 7 0 0 1 14 0v11l-2.3-2-2.4 2-2.3-2-2.3 2-2.4-2z" fill="currentColor"/><circle cx="13" cy="14" r="1.6" class="eye"/><circle cx="19" cy="14" r="1.6" class="eye"/></svg>
+      GhostKey
+    </a>
+  </div>
+</header>
+
+<main class="gutter">
+  <article class="inner policy">
+    <p class="eyebrow">Effective 10 December 2026</p>
+    <h1>Privacy policy</h1>
+    <p>This policy covers the <strong>GhostKey for AI chats</strong> browser extension and the <strong>GhostKey</strong> command-line tool, both published by EEntropy Systems.</p>
+    <p><strong>In short: GhostKey processes everything on your device. We don't collect, receive, store, sell or share any of your data.</strong> GhostKey has no servers that receive user data, no accounts, no analytics and no telemetry.</p>
+
+    <h2>What the extension handles</h2>
+    <p>On ChatGPT (chatgpt.com, chat.openai.com), Claude (claude.ai) and Gemini (gemini.google.com) only, the extension reads text you paste or type into the message box, and the text of replies shown on the page, to do one thing: replace personal data and secrets with placeholders before the chat receives them, and show you the real values again in replies.</p>
+    <p>The data it may handle includes names, email addresses, phone numbers, postal addresses, government identifiers (such as Aadhaar, PAN, GSTIN, US SSN), financial details (payment card numbers, IBAN, IFSC, UPI IDs) and secrets (API keys, tokens, private keys).</p>
+
+    <h2>Where it's processed and stored</h2>
+    <div class="table-box">
+      <table>
+        <thead><tr><th>What</th><th>Where</th><th>How long</th></tr></thead>
+        <tbody>
+          <tr><td>Detection of sensitive values</td><td>Inside the extension, on your device (WebAssembly and, if you turn it on, a small AI model)</td><td>Not stored</td></tr>
+          <tr><td>The link between each placeholder and its real value</td><td>The extension's session storage, on your device. Chat sites can't read it.</td><td>Until you close the browser, or click "Forget"</td></tr>
+          <tr><td>Counts of masked values and partial previews (for example <code>AB••••••4F</code>)</td><td>The extension's local storage, on your device</td><td>Until you remove the extension</td></tr>
+          <tr><td>Your on/off settings</td><td>The extension's local storage, on your device</td><td>Until you remove the extension</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Full real values are never written to local storage, never placed in the chat page's text, and never sent anywhere by GhostKey.</p>
+
+    <h2>Network requests</h2>
+    <ul>
+      <li><strong>None for detection.</strong> GhostKey sends nothing anywhere to check your text.</li>
+      <li><strong>One optional download.</strong> If you turn on "Also detect names and addresses", the extension downloads a model file (about 70 MB) once from huggingface.co, and your browser caches it. That request contains no information about you or your text, apart from what any web request carries, such as your IP address.</li>
+      <li>The text you send to ChatGPT, Claude or Gemini still goes to those services, as it would without GhostKey, but with the sensitive values replaced by placeholders. Their own privacy policies apply to what they receive.</li>
+    </ul>
+
+    <h2>The GhostKey command-line tool</h2>
+    <p>The CLI runs on your computer. It keeps your API keys in your operating system's keychain, writes an audit log and serves a dashboard on your computer only (localhost). It forwards your own requests to the API providers you configure, with real keys swapped in only for the hosts you allow. It sends nothing to us.</p>
+
+    <h2>Permissions the extension asks for</h2>
+    <ul>
+      <li><strong>Access to chatgpt.com, chat.openai.com, claude.ai and gemini.google.com</strong>: to mask what you send and show real values in replies. No other sites.</li>
+      <li><strong>storage</strong>: to keep the placeholder mappings for the session, your settings and the counts shown in the popup.</li>
+      <li><strong>offscreen</strong>: to run the optional name and address model in a background worker.</li>
+    </ul>
+
+    <h2>Your choices</h2>
+    <ul>
+      <li>Turn the extension off for any site from its popup, or turn off name and address detection.</li>
+      <li>Click "Forget this session's mappings" to erase the placeholder mappings at any time.</li>
+      <li>Removing the extension deletes everything it stored.</li>
+    </ul>
+
+    <h2>Children</h2>
+    <p>GhostKey isn't directed at children and collects no data from anyone.</p>
+
+    <h2>Changes and contact</h2>
+    <p>If this policy changes, the new version will be published here with a new effective date. GhostKey is open source, so you can check what it does in the <a href="https://github.com/jhaji2911/GhostKey" rel="noopener">source code</a>. Questions: open an issue on <a href="https://github.com/jhaji2911/GhostKey/issues" rel="noopener">GitHub</a>.</p>
+  </article>
+</main>
+
+<footer class="gutter">
+  <div class="inner foot">
+    <span class="quiet">GhostKey · EEntropy Systems</span>
+    <span class="quiet"><a href="/">Home</a> · <a href="https://github.com/jhaji2911/GhostKey" rel="noopener">Source</a></span>
+  </div>
+</footer>
+</body>
+</html>

@@ -32,9 +32,10 @@ export function createCore(engine, store) {
 
   return {
     // Masks text bound for an AI chat. Returns the text to insert and what changed.
-    async mask(site, text) {
+    // extra: names and addresses from the on-device model, [{kind, value}].
+    async mask(site, text, extra = []) {
       const vault = (await store.get("session", vaultKey(site))) || {};
-      const res = engine.mask(text, vault);
+      const res = engine.mask(text, vault, extra);
       if (!res.masked.length) return { text, masked: [] };
       await store.set("session", vaultKey(site), res.vault);
       await bump(site, s => {
@@ -55,11 +56,23 @@ export function createCore(engine, store) {
     },
 
     scan: text => engine.scan(text),
+
+    // Whether text holds anything to mask, without touching the mapping.
+    check: (text, extra = []) => engine.scan(text).length + extra.length > 0,
     stats,
 
     async enabled(site) {
       const off = (await store.get("local", "disabled")) || [];
       return !off.includes(site);
+    },
+
+    // Name and address detection is opt-in: it downloads a ~70 MB model once.
+    async modelOn() {
+      return (await store.get("local", "model")) === true;
+    },
+
+    async setModel(on) {
+      await store.set("local", "model", !!on);
     },
 
     async setEnabled(site, on) {

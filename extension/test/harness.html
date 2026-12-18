@@ -36,12 +36,28 @@
   const engine = await loadEngine(await (await fetch("../engine.wasm")).arrayBuffer());
   const core = createCore(engine, store);
   const site = "chatgpt.com"; // the harness pretends to be ChatGPT
+  // ?model runs the real name and address model in its worker, like the offscreen document does.
+  const useModel = new URLSearchParams(location.search).has("model");
+  let modelFindings = async () => [];
+  if (useModel) {
+    const w = new Worker("../ner-worker.js", { type: "module" });
+    const pending = new Map(); let id = 0;
+    w.onmessage = e => { if (e.data.id) { pending.get(e.data.id)(e.data); pending.delete(e.data.id); } };
+    const call = (op, text) => new Promise(r => { pending.set(++id, r); w.postMessage({ id, op, text }); });
+    window.modelReady = call("load");
+    modelFindings = async text => { const r = await call("detect", text); return r.ok ? r.found.map(f => ({ kind: f.kind, value: f.value })) : []; };
+  }
   window.chrome = {
     runtime: {
       lastError: null,
       getURL: p => "../" + p,
       sendMessage(msg, cb) {
-        const run = { mask: () => core.mask(site, msg.text), resolve: () => core.resolve(site, msg.placeholders), enabled: () => core.enabled(site) }[msg.op];
+        const run = {
+          mask: async () => core.mask(site, msg.text, await modelFindings(msg.text)),
+          check: async () => ({ sensitive: core.check(msg.text, await modelFindings(msg.text)) }),
+          resolve: () => core.resolve(site, msg.placeholders),
+          settings: async () => ({ enabled: true, model: useModel }),
+        }[msg.op];
         Promise.resolve(run ? run() : null).then(cb);
       },
     },
@@ -77,16 +93,17 @@
 
   // ?demo runs a scripted paste-and-send, for screenshots.
   if (new URLSearchParams(location.search).has("demo")) {
-    s.onload = () => setTimeout(() => {
+    s.onload = () => setTimeout(async () => {
+      if (window.modelReady) await window.modelReady;
       composer.focus();
       const dt = new DataTransfer();
-      dt.setData("text/plain", "Customer Priya Sharma (priya.sharma@example.com, +91 98765 43210) wants a refund to priya.s@okaxis. PAN ABCPE1234F, card 4111 1111 1111 1111.");
+      dt.setData("text/plain", "Customer Priya Sharma (priya.sharma@example.com, +91 98765 43210) at 42, 3rd Cross, Indiranagar, Bengaluru 560038 wants a refund to priya.s@okaxis. PAN ABCPE1234F, card 4111 1111 1111 1111.");
       composer.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       setTimeout(() => {
         window.sentForDemo = composer.innerText;
         add("user", composer.innerText);
         composer.textContent = "";
-        setTimeout(() => add("assistant", "Drafted: \"Hi, we've issued your refund to [UPI_1]. A confirmation will go to [EMAIL_1], and we'll call [PHONE_1] if anything is missing. PAN [PAN_1] is on file.\""), 150);
+        setTimeout(() => add("assistant", "Drafted: \"Dear " + (window.sentForDemo.includes("[NAME_1]") ? "[NAME_1]" : "customer") + ", we've issued your refund to [UPI_1]. A confirmation will go to [EMAIL_1], and we'll call [PHONE_1] if anything is missing. PAN [PAN_1] is on file.\""), 150);
         setTimeout(() => {
           const note = document.createElement("div");
           note.className = "msg";
@@ -95,7 +112,7 @@
           note.textContent = "What the AI provider received: " + window.sentForDemo;
           thread.append(note);
         }, 300);
-      }, 500);
+      }, 1500);
     }, 600);
   }
 </script>

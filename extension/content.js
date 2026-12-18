@@ -21,7 +21,7 @@
     '[contenteditable="true"][role="textbox"]',
     "textarea",
   ].join(",");
-  const PLACEHOLDER = /\[(?:SECRET|CARD|GSTIN|IBAN|AADHAAR|PAN|IFSC|SSN|UPI|EMAIL|PHONE)_\d+\]/g;
+  const PLACEHOLDER = /\[(?:SECRET|CARD|GSTIN|IBAN|AADHAAR|PAN|IFSC|SSN|UPI|EMAIL|PHONE|NAME|ADDRESS)_\d+\]/g;
   const HAS_PLACEHOLDER = new RegExp(PLACEHOLDER.source); // no g flag: safe for .test()
   // A cheap first pass. Only text that might contain something goes to the engine.
   const MAYBE = /\d[\d -]{8,}\d|@|sk-|AKIA|ASIA|AIza|gh[pousr]_|github_pat_|xox[abposr]-|eyJ|PRIVATE KEY|\b[A-Z]{5}\d{4}[A-Z]\b|\b[A-Z]{4}0[A-Z0-9]{6}\b|\d{3}-\d{2}-\d{4}|\b[A-Z]{2}\d{2}[ A-Z0-9]{11,}/;
@@ -52,11 +52,34 @@
   const sensitive = text => !!text && MAYBE.test(text) && (!scanner || scanner(text).length > 0);
   let cleared = null; // text already checked and found clean: let it through
 
+  // Settings: on/off for this site, and whether the name and address model is on.
   let enabled = true;
-  send({ op: "enabled" }).then(on => { enabled = on !== false; });
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.disabled) send({ op: "enabled" }).then(on => { enabled = on !== false; });
+  let model = false;
+  const loadSettings = () => send({ op: "settings" }).then(s => {
+    if (s && !s.error) { enabled = s.enabled !== false; model = !!s.model; }
   });
+  loadSettings();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && (changes.disabled || changes.model)) loadSettings();
+  });
+
+  // With the model on, typed text is checked in the background shortly after you
+  // stop typing, so sending is only held when something was actually found.
+  let lastCheck = { text: null, sensitive: false };
+  let checkTimer;
+  document.addEventListener("input", e => {
+    if (!enabled || !model) return;
+    const composer = composerOf(e.target);
+    if (!composer) return;
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(async () => {
+      const text = composerText(composer);
+      if (!/\p{L}{2}/u.test(text)) return;
+      const r = await send({ op: "check", text });
+      if (r && !r.error) lastCheck = { text, sensitive: !!r.sensitive };
+    }, 300);
+  }, true);
+  const modelFlagged = text => model && lastCheck.text === text && lastCheck.sensitive;
 
   const composerOf = node => (node && node.nodeType === 1 ? node : node?.parentElement)?.closest(COMPOSER) || null;
 
@@ -108,7 +131,10 @@
   document.addEventListener("paste", e => {
     if (!enabled || !composerOf(e.target)) return;
     const text = e.clipboardData && e.clipboardData.getData("text/plain");
-    if (!sensitive(text)) return; // nothing to hide: let the paste happen normally
+    // Patterns decide on the spot. With the model on, any paste with words in it is
+    // held for a moment while the model looks for names and addresses.
+    const hold = sensitive(text) || (model && /\p{L}{2}/u.test(text || ""));
+    if (!hold) return; // nothing to hide: let the paste happen normally
     // Hold the paste while the engine looks at it.
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -129,7 +155,7 @@
   // ---------- typed text: catch it at send time ----------
   async function guardSend(e, composer) {
     const text = composerText(composer);
-    if (text === cleared || !sensitive(text)) return;
+    if (text === cleared || !(sensitive(text) || modelFlagged(text))) return;
     // Stop this send; mask in place; let the user send the masked text.
     e.preventDefault();
     e.stopImmediatePropagation();
