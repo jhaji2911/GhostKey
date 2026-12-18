@@ -283,6 +283,7 @@
             <div class="term-bar"><span></span><span></span><span></span><button class="btn tiny copy" type="button" id="copy-install">Copy<span class="copied" aria-live="polite"></span></button></div>
 <pre id="install-cmds"><span class="c"># install</span>
 brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey
+brew trust --formula jhaji2911/ghostkey/ghostkey
 brew install ghostkey
 <span class="c"># run your agent; the first run sets everything up</span>
 ghostkey run -- claude
