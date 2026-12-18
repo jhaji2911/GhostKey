@@ -80,7 +80,7 @@
           <ul class="feats">
             <li><b>Nothing to set up.</b> The first run creates the config and a local certificate. The agent trusts it through environment variables: no system-wide install, no sudo, no second terminal.</li>
             <li><b>Host-bound keys.</b> An OpenAI key only ever goes to api.openai.com. Presets cover 18 providers; anything else needs an explicit host, or it's never used.</li>
-            <li><b>Exfiltration blocked.</b> A prompt-injected agent that sends a key anywhere else gets a 403, and the attempt is logged.</li>
+            <li><b>Exfiltration fails.</b> A prompt-injected agent that sends a key anywhere else sends only the placeholder. Turn on <code>inspect_all</code> and the attempt also gets a 403 and is logged.</li>
             <li><b>Echoes scrubbed.</b> If an API reflects your key back, it's swapped for the placeholder before the agent reads it, even in streamed responses.</li>
             <li><b>Keys in your OS keychain.</b> macOS Keychain or Linux Secret Service. Files keep only placeholder names, and a key is saved before its file is changed.</li>
             <li><b>Only API traffic is decrypted.</b> Everything else passes through untouched.</li>

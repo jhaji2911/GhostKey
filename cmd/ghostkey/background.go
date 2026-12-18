@@ -102,6 +102,23 @@ func ensureProxy(cfg *config.Config, cfgFile string) error {
 	return fmt.Errorf("the proxy didn't start listening on %s; see %s", cfg.Proxy.ListenAddr, logPath)
 }
 
+// stopBackgroundProxy ends a proxy that ghostkey run started and waits for its
+// port to close.
+func stopBackgroundProxy(cfg *config.Config, p *os.Process) error {
+	if err := terminate(p); err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(10 * time.Second); reachable(cfg.Proxy.ListenAddr); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the proxy (pid %d) is still running", p.Pid)
+		}
+	}
+	if path, err := proxyPIDPath(); err == nil {
+		_ = os.Remove(path)
+	}
+	return nil
+}
+
 func stopCmd() *cobra.Command {
 	var cfgFile string
 	return &cobra.Command{
@@ -120,16 +137,8 @@ func stopCmd() *cobra.Command {
 				fmt.Println("  The proxy isn't running.")
 				return nil
 			}
-			if err := terminate(p); err != nil {
+			if err := stopBackgroundProxy(cfg, p); err != nil {
 				return err
-			}
-			for deadline := time.Now().Add(10 * time.Second); reachable(cfg.Proxy.ListenAddr); time.Sleep(50 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					return fmt.Errorf("the proxy (pid %d) is still running", p.Pid)
-				}
-			}
-			if path, err := proxyPIDPath(); err == nil {
-				_ = os.Remove(path)
 			}
 			fmt.Println("  ✓ Stopped the proxy.")
 			return nil
