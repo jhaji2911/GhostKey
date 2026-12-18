@@ -1,27 +1,27 @@
 class Ghostkey < Formula
   desc "Credential firewall for AI agents — agents send the ghost, servers get the key"
   homepage "https://github.com/jhaji2911/GhostKey"
-  version "0.2.0"
+  version "0.3.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.2.0/ghostkey-darwin-arm64"
-      sha256 "2a07b1264ef78e3e54abb2ec63f3f9fc474c7a547c4afc160e2f561758cd395f"
+      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.3.0/ghostkey-darwin-arm64"
+      sha256 "89672da4750ced28c11d95dc8810595e866d4d80f8e4c99ab20f9ade9901deed"
     end
     on_intel do
-      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.2.0/ghostkey-darwin-amd64"
-      sha256 "87efa7fafe67df193afd27aabe2d9eb72b8fad09c8b550171c5da1dcf441e041"
+      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.3.0/ghostkey-darwin-amd64"
+      sha256 "c3947e2ea6d76ba0c9f7f513a49f87baab1c5cdcef5880c9f8a8ca170f095d2b"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.2.0/ghostkey-linux-arm64"
-      sha256 "3f673f4ce9a33f39f7e9290a4997a9ab76df9cf6ab10fbab0bd22773d250f097"
+      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.3.0/ghostkey-linux-arm64"
+      sha256 "2623a58f46c6cbf33e623e39f9e87ff48c077c0bf7a4ccb6a58cb69a121dcf70"
     end
     on_intel do
-      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.2.0/ghostkey-linux-amd64"
-      sha256 "12fd4a914df5afdce83bd0f633ed620f359d6648cf248f8d1f8c017f000d5e25"
+      url "https://github.com/jhaji2911/GhostKey/releases/download/v0.3.0/ghostkey-linux-amd64"
+      sha256 "fc4ccec23594bb2543e4c6a9369cc948fc6c081d6e091cfc4d0c0abc21b4218f"
     end
   end
 
@@ -33,10 +33,9 @@ class Ghostkey < Formula
 
   def post_install
     puts ""
-    puts "  Next steps:"
-    puts "  1. Add your first credential: ghostkey vault add GHOST::openai"
-    puts "  2. Run your agent: ghostkey wrap -- python agent.py"
-    puts "  3. Check everything: ghostkey doctor"
+    puts "  Start your agent through GhostKey:"
+    puts "    ghostkey run -- claude"
+    puts "  It sets itself up on first use. Status: ghostkey"
     puts ""
   end
 
