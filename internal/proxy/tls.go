@@ -269,6 +269,20 @@ func (m *CAManager) Constrained() (bool, []string) {
 	return len(m.caCert.PermittedDNSDomains) > 0, m.caCert.PermittedDNSDomains
 }
 
+// Covers reports whether the CA may sign for every one of hosts. A *.example.com
+// pattern counts when the CA permits subdomains of example.com.
+func (m *CAManager) Covers(hosts []string) bool {
+	for _, h := range hosts {
+		if strings.HasPrefix(h, "*.") {
+			h = "x" + h[1:]
+		}
+		if !m.permits(h) {
+			return false
+		}
+	}
+	return true
+}
+
 // permits applies the CA's own name constraints, so GhostKey never hands an agent a
 // leaf that its TLS stack will reject.
 func (m *CAManager) permits(host string) bool {

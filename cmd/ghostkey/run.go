@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 	"golang.org/x/term"
 
 	"github.com/jhaji2911/ghostkey/internal/config"
 	"github.com/jhaji2911/ghostkey/internal/keystore"
+	"github.com/jhaji2911/ghostkey/internal/policy"
 	"github.com/jhaji2911/ghostkey/internal/proxy"
 	"github.com/jhaji2911/ghostkey/internal/scan"
 )
@@ -84,6 +86,9 @@ GhostKey sets itself up on first use, then on every run:
 			if err != nil {
 				return fmt.Errorf("CA: %w", err)
 			}
+			if ca, err = constrainCA(cfg, ca); err != nil {
+				return fmt.Errorf("CA: %w", err)
+			}
 			if err := ensureProxy(cfg, cfgFile); err != nil {
 				return err
 			}
@@ -124,6 +129,49 @@ GhostKey sets itself up on first use, then on every run:
 	cmd.Flags().BoolVar(&noFiles, "no-files", false, "Don't look for keys in this folder")
 	cmd.Flags().StringArrayVar(&envMappings, "env", nil, "Extra assignment for the agent, KEY=GHOST::token (repeatable)")
 	return cmd
+}
+
+// caTrusted is swapped out in tests.
+var caTrusted = isCATrusted
+
+// constrainCA limits GhostKey's own CA to the hosts the keys are bound to, so a
+// stolen ~/.ghostkey/ca.key can't impersonate any other site. It makes a new CA
+// when a key for a new host was added. It leaves the CA alone when the user
+// manages it: a CA file of their own, one in the system trust store (a new CA
+// would break that trust), or a proxy this command didn't start and so can't
+// restart with the new CA.
+func constrainCA(cfg *config.Config, ca *proxy.CAManager) (*proxy.CAManager, error) {
+	dir, err := defaultGhostKeyDir()
+	if err != nil {
+		return ca, nil
+	}
+	certPath := filepath.Join(dir, "ca.crt")
+	if cfg.CA.CertFile != "" && cfg.CA.CertFile != certPath {
+		return ca, nil
+	}
+	v, closeFn, err := buildVault(cfg, zap.NewNop())
+	if err != nil {
+		return nil, err
+	}
+	hosts := policy.Hosts(v.ListGhosts(), v.Policies())
+	closeFn()
+	if len(hosts) == 0 {
+		return ca, nil
+	}
+	if constrained, _ := ca.Constrained(); constrained && ca.Covers(hosts) {
+		return ca, nil
+	}
+	if caTrusted(certPath) {
+		return ca, nil
+	}
+	if bg := backgroundProxy(); bg != nil {
+		if err := stopBackgroundProxy(cfg, bg); err != nil {
+			return nil, err
+		}
+	} else if reachable(cfg.Proxy.ListenAddr) {
+		return ca, nil
+	}
+	return proxy.RegenerateCA(hosts)
 }
 
 // runChild runs the agent in the foreground and returns its exit code. Ctrl-C

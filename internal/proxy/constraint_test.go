@@ -41,3 +41,21 @@ func TestConstrainedCAOnlySignsForPermittedHosts(t *testing.T) {
 		t.Fatal("a leaf outside the constraints verified")
 	}
 }
+
+func TestCovers(t *testing.T) {
+	caCert, caKey, err := GenerateCA([]string{"api.openai.com", "*.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &CAManager{caCert: caCert, caKey: caKey}
+	for _, hosts := range [][]string{{"api.openai.com"}, {"*.example.com"}, {"api.openai.com", "a.example.com"}} {
+		if !m.Covers(hosts) {
+			t.Errorf("should cover %v", hosts)
+		}
+	}
+	for _, hosts := range [][]string{{"api.anthropic.com"}, {"api.openai.com", "*.example.org"}} {
+		if m.Covers(hosts) {
+			t.Errorf("should not cover %v", hosts)
+		}
+	}
+}

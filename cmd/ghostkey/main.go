@@ -35,7 +35,7 @@ import (
 )
 
 // Version is injected by the build system via -ldflags.
-var Version = "v0.2.0"
+var Version = "v0.3.0"
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -637,9 +637,10 @@ func derefPolicy(p *policy.Policy) policy.Policy {
 
 func vaultRevokeCmd(cfgFile *string) *cobra.Command {
 	return &cobra.Command{
-		Use:   "revoke [ghost-token]",
-		Short: "Remove a ghost token mapping",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "revoke [ghost-token]",
+		Aliases: []string{"remove", "rm"},
+		Short:   "Remove a ghost token and its real key from the keychain",
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(*cfgFile)
 			if err != nil {
