@@ -29,7 +29,9 @@ Still to do: a HashiCorp Vault backend, HTTP/2 and WebSocket interception, and a
 ## Quick start
 
 ```bash
-brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey && brew install ghostkey
+brew tap jhaji2911/ghostkey https://github.com/jhaji2911/ghostkey
+brew trust --formula jhaji2911/ghostkey/ghostkey   # Homebrew 7+ asks you to trust third-party formulae
+brew install ghostkey
 # or: go install github.com/jhaji2911/ghostkey/cmd/ghostkey@latest
 
 ghostkey run -- claude              # or: python agent.py, npm run dev, aider, ...

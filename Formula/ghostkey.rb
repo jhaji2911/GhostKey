@@ -31,12 +31,12 @@ class Ghostkey < Formula
     bin.install "ghostkey-#{platform}-#{arch}" => "ghostkey"
   end
 
-  def post_install
-    puts ""
-    puts "  Start your agent through GhostKey:"
-    puts "    ghostkey run -- claude"
-    puts "  It sets itself up on first use. Status: ghostkey"
-    puts ""
+  def caveats
+    <<~EOS
+      Start your agent through GhostKey:
+        ghostkey run -- claude
+      It sets itself up on first use. Status: ghostkey
+    EOS
   end
 
   test do
